@@ -3,6 +3,7 @@
 > 文档版本：v0.1 | 创建 2026-11-17
 > 状态：**已实施（2026-11-17）；2026-11-18 按回答文本处理方案修订**。原 OpenSpec 提案见 `.claude/openspec/changes/2026-11-17-knowledge-agent-v3.md`，真实模型重放见 `AI_MILESTONES.md` M16.8，逐文件清单见 `docs/changelist/2026-11-17-knowledge-agent-v3.md`
 > 2026-11-18 修订：引用改为解析识别、普通回答保留原文、删除专用澄清终态，外链与图片按新渲染契约展示；见[回答文本处理方案](./AGENT_OUTPUT_TEXT_PLAN.md)及[新契约](../../.claude/openspec/changes/2026-11-18-agent-answer-rendering.md)。
+> 2026-11-28 修订：首轮预取已彻底删除，`prefetch-enabled` 不再存在；工具正文随 `role="tool"` 结果返回，不再使用问题前的独立证据层。
 > 起因：真实模型下问「我有哪些知识库」，正确的回答因为没写引用编号被丢弃两次，用户看到「服务暂时不可用」
 > 关联：[总体方案 §3.1 / §3.8](./AI_REFACTOR_PLAN.md#38-quality验证trace-与评测)、[知识检索方案 §8–§9](./KNOWLEDGE_RETRIEVAL_PLAN.md#82-引用)、[里程碑 M16.8](./AI_MILESTONES.md#m168-评测压测与收尾)
 > 依据：AI Agent Handbook（白皮书），本机 `D:\code\ai-agent-handbook`，提交 `754ec0c`（与调研时相同）

@@ -4,9 +4,10 @@
 """
 
 import json
+from collections.abc import Callable
 
 from core.config import HarnessRuntimeSettings
-from harness.context.builder import ContextBuilder
+from harness.context.builder import ContextBuilder, TiktokenCounter
 from harness.context.policy import EVIDENCE_BEGIN, EVIDENCE_END
 from harness.events import EventBus
 from harness.loop import Harness
@@ -17,6 +18,7 @@ from retrieval.search import SearchOutcome
 from retrieval.session import RetrievalSessionMiddleware, RetrievalSessionStore
 from tests.conftest import CharacterCounter
 from retrieval.models import (
+    ContentResult,
     KnowledgeScope,
     QueryResult,
     QueryRow,
@@ -33,8 +35,8 @@ from harness.models import ModelChunk, RunState, ToolCall
 from harness.verify.framework import VerificationIssue
 
 
-class PrefetchSearcher:
-    """记录原始首轮查询并返回预设证据。
+class StaticSearcher:
+    """记录检索请求并返回预设证据。
 
     @author 称霸幼儿园
     """
@@ -46,6 +48,37 @@ class PrefetchSearcher:
     async def search(self, _session, request):
         self.requests.append(request)
         return SearchOutcome(self.evidence, [], [], {})
+
+
+class CallbackModel(ScriptedModel):
+    """按当前模型输入动态生成后续工具调用的测试模型。"""
+
+    def __init__(self, callbacks: list[Callable[[dict], list[ModelChunk]]]):
+        super().__init__([])
+        self._callbacks = callbacks
+
+    async def stream(
+        self,
+        logical_name: str,
+        snapshot: ModelCatalogSnapshot,
+        messages: list[dict],
+        tools: list[dict],
+        runtime: HarnessRuntimeSettings,
+        contains_knowledge: bool,
+    ):
+        """记录本次输入并播放回调生成的响应。"""
+        index = len(self.calls)
+        call = {
+            "logicalName": logical_name,
+            "messages": messages,
+            "tools": tools,
+            "containsKnowledge": contains_knowledge,
+        }
+        self.calls.append(call)
+        if index >= len(self._callbacks):
+            raise AssertionError("回调模型没有剩余步骤")
+        for chunk in self._callbacks[index](call):
+            yield chunk
 
 
 def _run(run_id: str = "knowledge-run") -> RunContext:
@@ -96,24 +129,30 @@ async def _execute(
     runtime: HarnessRuntimeSettings | None = None,
     force_finish: bool = False,
     history=None,
+    model_snapshot: ModelCatalogSnapshot | None = None,
+    token_counter=None,
 ):
-    """挂载知识工具与首轮中间件并收集运行事件。"""
+    """挂载知识工具与检索会话中间件并收集运行事件。"""
     knowledge = knowledge or FakeKnowledgeClient()
     index = FakeIndexReader()
     store = RetrievalSessionStore(knowledge, index)  # type: ignore[arg-type]
-    searcher = PrefetchSearcher(evidence)
+    searcher = StaticSearcher(evidence)
     registry = ToolRegistry()
     register_knowledge_tools(registry, KnowledgeToolContext(store=store, searcher=searcher))
     harness = Harness(
         model,
         registry=registry,
-        middlewares=[RetrievalSessionMiddleware(store, registry.get("kb_search"))],
-        context_builder=ContextBuilder(model, CharacterCounter()),
+        middlewares=[RetrievalSessionMiddleware(store)],
+        context_builder=ContextBuilder(model, token_counter or CharacterCounter()),
     )
     run = _run()
     if history is not None:
         run.history = list(history)
-    run.runtime = runtime or HarnessRuntimeSettings(prefetch_enabled=True)
+    run.runtime = runtime or HarnessRuntimeSettings()
+    if model_snapshot is not None:
+        run.model_snapshot = model_snapshot
+    if evidence:
+        run.workspace.add_evidence(list(evidence))
     run.force_finish = force_finish
     bus = EventBus(run.run_id)
     await harness.run(run, bus)
@@ -136,8 +175,36 @@ def _evidence() -> EvidenceItem:
     )
 
 
-async def test_first_turn_prefetch_is_hidden_until_citation_validation_finishes():
-    """首轮预取使用原问题；回答取自 agent_finish.answer，助手正文里的过程话术不会发出。"""
+async def test_model_decides_to_read_and_receives_content_in_tool_message():
+    """模型自行调用 kb_read 后，正文只随对应 tool 消息返回，不在问题前倒插。"""
+    knowledge = FakeKnowledgeClient()
+    knowledge.allow("note:1")
+    knowledge.contents["note:1"] = [ContentResult(ref="note:1", title="笔记", content="笔记正文")]
+    model = ScriptedModel(
+        [
+            ScriptStep([ModelChunk(tool_calls=[ToolCall(call_id="read-1", name="kb_read", arguments={"ref": "note:1"})])]),
+            ScriptStep([_finish("finish-read", _tool_arguments("ANSWERED", answer="读到正文[1]", quote="笔记正文"))]),
+        ]
+    )
+
+    run, _searcher, calls, events = await _execute(model, [], knowledge, runtime=HarnessRuntimeSettings())
+    first_contents = [str(item.get("content")) for item in calls[0]["messages"]]
+    second_messages = calls[1]["messages"]
+    tool_message = next(item for item in second_messages if item.get("tool_call_id") == "read-1")
+    payload = json.loads(tool_message["content"][len(EVIDENCE_BEGIN) + 1 : -len(EVIDENCE_END) - 1])
+
+    assert run.outcome == RunOutcome.ANSWERED
+    assert all("笔记正文" not in content for content in first_contents)
+    assert payload["content"] == "笔记正文"
+    assert not any(
+        item["role"] == "user" and "笔记正文" in str(item.get("content"))
+        for item in second_messages
+    )
+    assert next(event for event in events if event.type == "citation").data["evidenceId"] == "E1"
+
+
+async def test_answer_text_is_hidden_until_citation_validation_finishes():
+    """回答取自 agent_finish.answer，助手正文里的过程话术不会发出。"""
     model = ScriptedModel(
         [
             ScriptStep(
@@ -152,11 +219,10 @@ async def test_first_turn_prefetch_is_hidden_until_citation_validation_finishes(
     run, searcher, calls, events = await _execute(model, [_evidence()])
     visible = [event for event in events if not event.type.startswith("trace.")]
 
-    assert len(searcher.requests) == 1
-    assert searcher.requests[0].query == "原始用户问题"
+    assert searcher.requests == []
+    assert not any(event.type == "tool.started" and event.data["name"] == "kb_search" for event in visible)
     registered = {item["function"]["name"] for item in calls[0]["tools"]}
     assert registered == {*KNOWLEDGE_TOOL_NAMES, "agent_finish"}
-    assert any("这是可核对原文" in item["content"] for item in calls[0]["messages"])
     assert run.state == RunState.COMPLETED
     assert run.outcome == RunOutcome.ANSWERED
     assert _deltas(visible) == ["结论[1]"]
@@ -326,6 +392,202 @@ def _tool_result(call: dict, call_id: str) -> str:
     return content[len(EVIDENCE_BEGIN) + 1 : -len(EVIDENCE_END) - 1]
 
 
+def _tool_payload(call: dict, call_id: str) -> dict:
+    """解析模型看到的工具 JSON，并去掉可选完整结果引用。"""
+    return json.loads(_tool_result(call, call_id).split("\n完整结果引用: ")[0])
+
+
+async def test_harness_multiple_long_reads_reuse_empty_history_budget():
+    """八次长读取在最终模型轮次均保留完整正文且工具 JSON 可解析。"""
+    knowledge = FakeKnowledgeClient()
+    bodies = {}
+    steps = []
+    for index in range(1, 9):
+        ref = f"note:{index}"
+        knowledge.allow(ref)
+        bodies[ref] = f"笔记{index}正文" + "字" * 1500
+        knowledge.contents[ref] = [ContentResult(ref=ref, title=f"笔记{index}", content=bodies[ref])]
+        steps.append(ScriptStep([ModelChunk(tool_calls=[ToolCall(
+            call_id=f"read-{index}", name="kb_read",
+            arguments={"ref": ref, "heading": f"{chr(0x4e00 + index) * 40}-{index}"},
+        )])]))
+    steps.append(ScriptStep([_finish(
+        "finish", _tool_arguments("ANSWERED", index=8, answer="第八篇[8]", quote="笔记8正文"),
+    )]))
+    model = ScriptedModel(steps)
+
+    run, searcher, calls, events = await _execute(
+        model, [], knowledge, runtime=HarnessRuntimeSettings(context_tokens=35000, model_turns=10),
+    )
+
+    trace_tokens = [
+        event.data["attributes"]["manifest"]["tokenCount"] for event in events if event.type == "trace.context"
+    ]
+    assert len(calls) == 9, (run.state, run.outcome, run.error_category, run.error_message, trace_tokens)
+    final_messages = calls[-1]["messages"]
+    for index in range(1, 9):
+        payload = _tool_payload(calls[-1], f"read-{index}")
+        assert payload["content"] == bodies[f"note:{index}"]
+        assert "contentTruncated" not in payload
+    assert not any(
+        message["role"] == "user" and any(body in str(message.get("content")) for body in bodies.values())
+        for message in final_messages
+    )
+    assert searcher.requests == []
+    assert run.outcome == RunOutcome.ANSWERED
+    assert next(event for event in events if event.type == "citation").data["evidenceId"] == "E8"
+
+
+async def test_harness_long_reads_fit_default_budget_with_message_envelopes():
+    """默认窗口与生产计数器下，多次长读取包含消息信封仍通过预算门禁。"""
+    knowledge = FakeKnowledgeClient()
+    steps = []
+    for index in range(1, 11):
+        ref = f"note:{index}"
+        knowledge.allow(ref)
+        knowledge.contents[ref] = [ContentResult(
+            ref=ref, title=f"笔记{index}", content=f"笔记{index}正文" + "字" * 1900,
+        )]
+        steps.append(ScriptStep([ModelChunk(tool_calls=[ToolCall(
+            call_id=f"read-{index}", name="kb_read",
+            arguments={"ref": ref, "heading": f"{chr(0x4e00 + index) * 40}-{index}"},
+        )])]))
+    steps.append(ScriptStep([_finish(
+        "finish", _tool_arguments("ANSWERED", index=10, answer="第十篇[10]", quote="笔记10正文"),
+    )]))
+
+    run, searcher, calls, events = await _execute(
+        ScriptedModel(steps),
+        [],
+        knowledge,
+        runtime=HarnessRuntimeSettings(model_turns=12),
+        token_counter=TiktokenCounter(),
+    )
+
+    trace_tokens = [
+        event.data["attributes"]["manifest"]["tokenCount"] for event in events if event.type == "trace.context"
+    ]
+    assert len(calls) == 11, (run.state, run.outcome, run.error_category, run.error_message, trace_tokens)
+    assert trace_tokens and max(trace_tokens) <= run.runtime.context_tokens
+    assert run.outcome == RunOutcome.ANSWERED
+    assert searcher.requests == []
+    assert _tool_payload(calls[-1], "read-10")["content"].startswith("笔记10正文")
+    assert next(event for event in events if event.type == "citation").data["evidenceId"] == "E10"
+
+
+async def test_harness_resumes_display_prefix_with_original_range():
+    """模型按实际展示续读点重复原范围，后续正文与引用核验保持一致。"""
+    knowledge = FakeKnowledgeClient()
+    knowledge.allow("note:1")
+    full_text = "开头-" + "长" * 18000 + "-结尾"
+
+    async def offset_content(access_token, request):
+        knowledge.calls.append(("content", dict(request)))
+        offset = request.get("offset") or 0
+        return ContentResult(
+            ref="note:1", title="长笔记", contentVersion="v1", content=full_text[offset:],
+        )
+
+    knowledge.content = offset_content
+    resume = {}
+
+    def continue_read(call):
+        payload = _tool_payload(call, "read-long")
+        resume["offset"] = payload["contentNextOffset"]
+        return [ModelChunk(tool_calls=[ToolCall(
+            call_id="read-next", name="kb_read",
+            arguments={"ref": "note:1", "subtype": None, "heading": "第一章", "offset": resume["offset"]},
+        )])]
+
+    def finish(call):
+        payload = _tool_payload(call, "read-next")
+        return [_finish("finish", _tool_arguments(
+            "ANSWERED", index=2, answer="后续正文[2]", quote=payload["content"][:20],
+        ))]
+
+    model = CallbackModel([
+        lambda _call: [ModelChunk(tool_calls=[ToolCall(
+            call_id="read-long", name="kb_read",
+            arguments={"ref": "note:1", "subtype": None, "heading": "第一章", "offset": 0},
+        )])],
+        continue_read,
+        finish,
+    ])
+
+    run, searcher, calls, events = await _execute(
+        model,
+        [],
+        knowledge,
+        runtime=HarnessRuntimeSettings(context_tokens=40000),
+        model_snapshot=ModelCatalogSnapshot(version="0:0", retrieval={"readMaxChars": 20000}),
+    )
+
+    trace_tokens = [
+        event.data["attributes"]["manifest"]["tokenCount"] for event in events if event.type == "trace.context"
+    ]
+    assert len(calls) == 3, (run.state, run.outcome, run.error_category, run.error_message, trace_tokens)
+    first = _tool_payload(calls[1], "read-long")
+    second = _tool_payload(calls[2], "read-next")
+    assert first["content"] and first["contentTruncated"] is True
+    assert first["contentNextOffset"] == resume["offset"] > 0
+    assert first["truncated"] is False and first["nextOffset"] is None and first["notices"] == []
+    assert second["content"] and full_text[resume["offset"]:].startswith(second["content"])
+    content_requests = [args for name, args in knowledge.calls if name == "content"]
+    assert content_requests[1]["offset"] == first["contentNextOffset"]
+    assert content_requests[1]["heading"] == "第一章"
+    assert content_requests[1]["subtype"] is None
+    for call in calls[1:]:
+        for call_id in ("read-long", "read-next"):
+            if any(message.get("tool_call_id") == call_id for message in call["messages"]):
+                _tool_payload(call, call_id)
+    assert not any(
+        message["role"] == "user" and "长" * 100 in str(message.get("content"))
+        for message in calls[-1]["messages"]
+    )
+    assert searcher.requests == []
+    assert run.outcome == RunOutcome.ANSWERED
+    assert next(event for event in events if event.type == "citation").data["evidenceId"] == "E2"
+
+
+async def test_harness_reread_after_update_cites_new_snapshot():
+    """同一 Run 更新后重读生成新编号，旧快照保留且新引用通过核验。"""
+    knowledge = FakeKnowledgeClient()
+    knowledge.allow("note:1")
+    knowledge.contents["note:1"] = [ContentResult(
+        ref="note:1", title="笔记", contentVersion="v1", content="旧版本：价格是 100 元",
+    )]
+    arguments = {"ref": "note:1", "heading": "第一章", "offset": 0}
+
+    def reread(_call):
+        knowledge.contents["note:1"] = [ContentResult(
+            ref="note:1", title="笔记", contentVersion="v1", content="新版本：价格是 200 元",
+        )]
+        return [ModelChunk(tool_calls=[ToolCall(call_id="read-new", name="kb_read", arguments=arguments)])]
+
+    model = CallbackModel([
+        lambda _call: [ModelChunk(tool_calls=[ToolCall(call_id="read-old", name="kb_read", arguments=arguments)])],
+        reread,
+        lambda _call: [_finish("finish", _tool_arguments(
+            "ANSWERED", index=2, answer="新价格[2]", quote="价格是 200 元",
+        ))],
+    ])
+
+    run, searcher, calls, events = await _execute(model, [], knowledge)
+
+    assert len(calls) == 3
+    assert _tool_payload(calls[1], "read-old")["content"] == "旧版本：价格是 100 元"
+    changed = _tool_payload(calls[2], "read-new")
+    assert changed["evidenceId"] == "E2"
+    assert changed["content"] == "新版本：价格是 200 元"
+    assert [(item.evidence_id, item.content) for item in run.workspace.evidence] == [
+        ("E1", "旧版本：价格是 100 元"), ("E2", "新版本：价格是 200 元"),
+    ]
+    assert run.outcome == RunOutcome.ANSWERED
+    assert run.answer_notices == []
+    assert searcher.requests == []
+    assert next(event for event in events if event.type == "citation").data["evidenceId"] == "E2"
+
+
 async def test_kb_query_default_page_reaches_model_in_full():
     """复现：默认一页 20 行超过 2000 字时模型只看到前 500 字，后面的行和 count 都看不到。"""
     knowledge = FakeKnowledgeClient()
@@ -349,7 +611,9 @@ async def test_kb_query_over_budget_keeps_count_and_whole_rows():
     knowledge.query_result = QueryResult(rows=_query_rows(100), count=100)
     model = _query_model("query-all", {"entity": "note", "limit": 100, "with_count": True})
 
-    _run, _searcher, calls, _events = await _execute(model, [], knowledge)
+    _run, _searcher, calls, _events = await _execute(
+        model, [], knowledge, runtime=HarnessRuntimeSettings(context_tokens=26000),
+    )
     seen = _tool_result(calls[1], "query-all").split("\n完整结果引用: ")[0]
     payload = json.loads(seen)
     shown = payload["rows"]
@@ -544,34 +808,20 @@ async def test_plain_text_answer_is_a_completion_request_without_finish_tool():
     assert finished.data["answerNotices"] == []
 
 
-async def test_prefetch_defaults_off_for_conversation_and_can_be_enabled_with_candidate_label():
-    """默认问候不预取且标注非知识库；开启时预取证据标为原句候选。"""
+async def test_conversation_does_not_trigger_automatic_search():
+    """与知识库无关的问候直接回答，不在首轮替模型检索。"""
     greeting = ScriptedModel([ScriptStep([ModelChunk(text_delta="你好，很高兴帮助你。")])])
     run, searcher, _calls, events = await _execute(
         greeting,
-        [_evidence()],
+        [],
         runtime=HarnessRuntimeSettings(),
     )
-    greeting_finished = next(event for event in events if event.type == "run.finished")
+    finished = next(event for event in events if event.type == "run.finished")
 
     assert searcher.requests == []
+    assert not any(event.type == "tool.started" and event.data["name"] == "kb_search" for event in events)
     assert run.outcome == RunOutcome.ANSWERED
-    assert greeting_finished.data["answerNotices"] == ["NOT_FROM_KNOWLEDGE"]
-
-    prefetched = ScriptedModel([ScriptStep([ModelChunk(text_delta="结论[1]")])])
-    _run, enabled_searcher, _calls, enabled_events = await _execute(
-        prefetched,
-        [_evidence()],
-        runtime=HarnessRuntimeSettings(prefetch_enabled=True),
-    )
-    context_trace = next(event for event in enabled_events if event.type == "trace.context")
-    evidence_entry = next(
-        item
-        for item in context_trace.data["attributes"]["manifest"]["entries"]
-        if item["sourceType"] == "note"
-    )
-    assert enabled_searcher.requests[0].query == "原始用户问题"
-    assert evidence_entry["selectedReason"] == "按原句预先检索的候选"
+    assert finished.data["answerNotices"] == ["NOT_FROM_KNOWLEDGE"]
 
 
 async def test_repair_hint_is_only_present_in_the_next_model_turn():

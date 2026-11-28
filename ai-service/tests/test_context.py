@@ -58,30 +58,25 @@ def test_history_summary_uses_structured_flag_instead_of_content_prefix():
     assert generated.transform == "SUMMARY"
 
 
-async def test_large_evidence_uses_workspace_reference_and_untrusted_delimiter():
-    """大证据不原文进窗口，清单记录引用与不可信层级。"""
+async def test_workspace_evidence_is_not_injected_before_question():
+    """工具登记的证据只随对应 tool 消息进入上下文，不在问题前单独注入。"""
     run = make_run()
-    run.runtime.large_result_chars = 20
-    run.runtime.large_result_preview_chars = 8
     run.workspace.add_evidence(
         [
             EvidenceItem(
                 evidence_id="e1",
                 source_type="note",
                 source_id="note:1#2",
-                content="abcdefghijklmnopqrstuvwxyz123456",
+                content="不应单独注入的正文",
                 version="7",
                 permission_basis="成员",
             )
         ]
     )
-    model = ScriptedModel([])
-    result = await ContextBuilder(model, CharacterCounter()).build(run, [])
-    evidence = next(item for item in result.manifest.entries if item.source_type == "note")
-    assert evidence.transform == "REFERENCE"
-    assert evidence.trust_level == "UNTRUSTED_CONTENT"
-    assert evidence.permission_basis == "成员"
-    assert "完整结果引用: result:" in result.messages[-2]["content"]
+    result = await ContextBuilder(ScriptedModel([]), CharacterCounter()).build(run, [])
+
+    assert all("不应单独注入的正文" not in str(message.get("content")) for message in result.messages)
+    assert all(entry.source_type != "note" for entry in result.manifest.entries)
 
 
 async def test_context_budget_rejects_overflow_instead_of_calling_model():

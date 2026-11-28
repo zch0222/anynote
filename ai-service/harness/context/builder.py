@@ -80,6 +80,16 @@ class _Layer:
     referenced_content: str | None = None
 
 
+@dataclass
+class _CompiledExchanges:
+    """工具交换的最终消息、清单层与实际层用量。"""
+
+    messages: list[dict[str, Any]]
+    layers: list[_Layer]
+    used: int
+    degraded: bool
+
+
 class ContextBuilder:
     """按固定优先级收集、压缩并编译模型输入。
 
@@ -118,10 +128,6 @@ class ContextBuilder:
         run.hints.clear()
         high = self._fixed_layers(run, tools, active_hints)
         history_layers = [self._history_layer(index, item) for index, item in enumerate(history)]
-        # 结构化行（清单、目录、关系）已带 evidenceId 出现在工具结果里，不再以证据层重复发送
-        evidence_layers = [
-            self._evidence_layer(run, item) for item in run.workspace.evidence if not item.structured
-        ]
         high.append(
             _Layer(
                 scope="run",
@@ -140,23 +146,37 @@ class ContextBuilder:
             for item in high
         )
         remaining = max(0, run.runtime.context_tokens - fixed_tokens - visual_tokens)
-        exchange_messages, exchange_layers = self._exchange_messages(run.tool_exchanges, remaining // 2)
-        remaining = max(0, remaining - sum(self._counter.count(item.content) for item in exchange_layers))
-        history_budget = remaining * 3 // 10
-        evidence_budget = remaining - history_budget
+        initial_exchange_budget = remaining // 2
+        initial_exchanges = self._exchange_messages(run.tool_exchanges, initial_exchange_budget)
+        exchanges = initial_exchanges
+        history_budget = max(0, remaining - initial_exchanges.used)
         selected_history = self._fit_layers(history_layers, history_budget, reverse=True)
-        selected_evidence = self._fit_layers(evidence_layers, evidence_budget)
+        history_used = sum(self._counter.count(item.content) for item in selected_history)
+        if initial_exchanges.degraded and remaining - initial_exchanges.used - history_used > 0:
+            exchanges = self._exchange_messages(run.tool_exchanges, max(0, remaining - history_used))
         selected_history.reverse()
-        selected = [*high, *selected_history, *selected_evidence, *exchange_layers]
-        messages = self._compile_messages(high, selected_history, selected_evidence)
-        messages.extend(exchange_messages)
-        counted_messages = list(messages)
+        visual_text = self._visual_text(visual_attachments) if visual_attachments else None
+        messages = self._compile_messages(high, selected_history)
+        messages.extend(exchanges.messages)
+        token_count = self._count_message_tokens(messages, tools, visual_text, visual_tokens)
+        if token_count > run.runtime.context_tokens and exchanges is not initial_exchanges:
+            initial_messages = self._compile_messages(high, selected_history)
+            initial_messages.extend(initial_exchanges.messages)
+            initial_token_count = self._count_message_tokens(initial_messages, tools, visual_text, visual_tokens)
+            if initial_token_count <= run.runtime.context_tokens:
+                while token_count > run.runtime.context_tokens and exchanges.used > initial_exchanges.used:
+                    next_budget = exchanges.used - (token_count - run.runtime.context_tokens)
+                    if next_budget <= initial_exchanges.used:
+                        break
+                    exchanges = self._exchange_messages(run.tool_exchanges, max(0, next_budget))
+                    messages = self._compile_messages(high, selected_history)
+                    messages.extend(exchanges.messages)
+                    token_count = self._count_message_tokens(messages, tools, visual_text, visual_tokens)
+                if token_count > run.runtime.context_tokens or exchanges.used <= initial_exchanges.used:
+                    exchanges = initial_exchanges
+                    messages = initial_messages
+                    token_count = initial_token_count
         if visual_attachments:
-            visual_text = self._visual_text(visual_attachments)
-            counted_messages.append({
-                "role": "user",
-                "content": [{"type": "text", "text": visual_text}],
-            })
             content_parts: list[dict[str, Any]] = [{"type": "text", "text": visual_text}]
             content_parts.extend(
                 {
@@ -168,9 +188,7 @@ class ContextBuilder:
                 for item in visual_attachments
             )
             messages.append({"role": "user", "content": content_parts})
-        token_count = self._counter.count(json.dumps(counted_messages, ensure_ascii=False)) + self._counter.count(
-            json.dumps(tools, ensure_ascii=False)
-        ) + visual_tokens
+        selected = [*high, *selected_history, *exchanges.layers]
         manifest = ContextManifest(
             run_id=run.run_id,
             model_turn=run.model_turns + 1,
@@ -308,6 +326,17 @@ class ContextBuilder:
         )
 
     @staticmethod
+    def _wrap_untrusted(content: str) -> str:
+        """转义正文中的伪造定界符，并添加唯一可信的外层包装。
+
+        :param content: 未转义的不可信内容
+        :return: 可放入模型消息的最终文本
+        """
+        safe = content.replace(EVIDENCE_BEGIN, "\\u003cuntrusted-evidence>")
+        safe = safe.replace(EVIDENCE_END, "\\u003c/untrusted-evidence>")
+        return f"{EVIDENCE_BEGIN}\n{safe}\n{EVIDENCE_END}"
+
+    @staticmethod
     def _evidence_layer(run: RunContext, item) -> _Layer:
         content = item.content
         transform = "ORIGINAL"
@@ -319,7 +348,7 @@ class ContextBuilder:
             scope="run",
             source_type=item.source_type,
             source_id=item.source_id,
-            content=f"证据 {item.evidence_id}\n{EVIDENCE_BEGIN}\n{content}\n{EVIDENCE_END}",
+            content=f"证据 {item.evidence_id}\n{ContextBuilder._wrap_untrusted(content)}",
             trust_level="UNTRUSTED_CONTENT",
             version=item.version or "unknown",
             selected_reason=item.selected_reason or "检索命中",
@@ -327,20 +356,28 @@ class ContextBuilder:
             permission_basis=item.permission_basis,
         )
 
-    def _exchange_messages(
-        self,
-        exchanges: list[ToolExchange],
-        budget: int,
-    ) -> tuple[list[dict[str, Any]], list[_Layer]]:
-        """把本次运行的工具交互编译为 assistant tool_calls 与 tool 消息。
+    def _exchange_messages(self, exchanges: list[ToolExchange], budget: int) -> _CompiledExchanges:
+        """按最终安全表示编译工具交换，必要时从最早开始省略完整交换。
 
-        预算不足时从最早一轮开始收缩 tool 消息内容，调用与结果始终成对保留；
-        JSON 对象结果按条目收缩并保留 count 等元数据，其他结果按字符截取。
-        该轮有思考时以 ``reasoning_content`` 键挂在 assistant 消息上，由模型适配器按回传方式转换或清除。
+        :param exchanges: 按轮记录的原始工具交互
+        :param budget: 调用层与最终包装结果层共享的 token 预算
+        :return: 成对消息、清单层、实际层用量与降级标记
+        """
+        selected = list(exchanges)
+        while True:
+            compiled = self._compile_exchange_selection(selected, budget)
+            if len(selected) < len(exchanges):
+                compiled.degraded = True
+            if compiled.used <= budget or not selected:
+                return compiled
+            selected = selected[1:]
 
-        :param exchanges: 按轮记录的工具交互
-        :param budget: 工具交互可用的 token 预算
-        :return: 消息列表与对应的清单层
+    def _compile_exchange_selection(self, exchanges: list[ToolExchange], budget: int) -> _CompiledExchanges:
+        """收缩所选交换的正文，并以转义包装后的文本核算实际用量。
+
+        :param exchanges: 待编译的完整工具交换
+        :param budget: 调用层与结果层的 token 预算
+        :return: 所选交换的编译结果
         """
         call_layers: list[_Layer] = []
         result_entries: list[tuple[str, str, str, str]] = []
@@ -367,17 +404,18 @@ class ContextBuilder:
                     reference = f"\n完整结果引用: {observation.result_ref}"
                 result_entries.append((call.call_id, call.name, content, reference))
         call_tokens = sum(self._counter.count(item.content) for item in call_layers)
-        overflow = sum(
-            self._counter.count(content + reference) for _call_id, _name, content, reference in result_entries
-        ) - max(0, budget - call_tokens)
+        result_costs = [
+            self._counter.count(self._wrap_untrusted(content + reference))
+            for _call_id, _name, content, reference in result_entries
+        ]
+        overflow = sum(result_costs) - max(0, budget - call_tokens)
         fitted: list[tuple[str, str, str, str]] = []
-        for call_id, name, content, reference in result_entries:
+        for (call_id, name, content, reference), current_cost in zip(result_entries, result_costs, strict=True):
             full, transform = content + reference, "ORIGINAL"
             if overflow > 0:
-                tokens = self._counter.count(full)
-                target = tokens - overflow - self._counter.count(reference)
-                kept = self._fit_tool_result(content, target) + reference if target > 0 else ""
-                overflow -= tokens - self._counter.count(kept)
+                kept = self._fit_tool_result(content, current_cost - overflow, reference=reference)
+                kept_cost = self._counter.count(self._wrap_untrusted(kept))
+                overflow -= current_cost - kept_cost
                 if kept != full:
                     full, transform = kept, "TRUNCATED"
             fitted.append((call_id, name, full, transform))
@@ -407,7 +445,7 @@ class ContextBuilder:
             messages.append(assistant)
             for call in exchange.calls:
                 name, content, transform = results[call.call_id]
-                wrapped = f"{EVIDENCE_BEGIN}\n{content}\n{EVIDENCE_END}"
+                wrapped = self._wrap_untrusted(content)
                 messages.append({"role": "tool", "tool_call_id": call.call_id, "content": wrapped})
                 layers.append(
                     _Layer(
@@ -421,7 +459,10 @@ class ContextBuilder:
                         transform=transform,
                     )
                 )
-        return messages, [*call_layers, *layers]
+        all_layers = [*call_layers, *layers]
+        used = sum(self._counter.count(item.content) for item in all_layers)
+        degraded = any(transform == "TRUNCATED" for _call_id, _name, _content, transform in fitted)
+        return _CompiledExchanges(messages, all_layers, used, degraded)
 
     def _fit_layers(self, layers: list[_Layer], budget: int, reverse: bool = False) -> list[_Layer]:
         selected = []
@@ -450,25 +491,38 @@ class ContextBuilder:
             break
         return selected
 
-    def _fit_tool_result(self, content: str, budget: int) -> str:
-        """把工具结果收进 token 预算：能做结构化预览时取放得下的最大预览，否则按字符截取。
+    def _fit_tool_result(self, content: str, budget: int, reference: str = "") -> str:
+        """按转义包装后的最终表示适配工具结果与完整结果引用。
 
-        :param content: 工具结果（不含完整结果引用）
-        :param budget: token 预算
-        :return: 收缩后的结果
+        :param content: 工具结果正文
+        :param budget: 最终 tool 文本的 token 预算
+        :param reference: 需要保留在结果后的完整结果引用
+        :return: 收缩后的工具消息内部文本
         """
-        if self._counter.count(content) <= budget:
-            return content
-        best = None
-        low, high = 0, len(content)
-        while low <= high:
-            middle = (low + high) // 2
-            preview = structured_preview(content, middle)
-            if preview is not None and self._counter.count(preview) <= budget:
-                best, low = preview, middle + 1
+        full = content + reference
+
+        def final_measure(candidate: str) -> int:
+            return self._counter.count(self._wrap_untrusted(candidate))
+
+        if final_measure(full) <= budget:
+            return full
+
+        def preview_measure(candidate: str) -> int:
+            return final_measure(candidate + reference)
+
+        preview = structured_preview(content, budget, measure=preview_measure)
+        if preview is not None:
+            fitted = preview + reference
+            if final_measure(fitted) <= budget:
+                return fitted
+        low, high = 0, len(full)
+        while low < high:
+            middle = (low + high + 1) // 2
+            if final_measure(full[:middle]) <= budget:
+                low = middle
             else:
                 high = middle - 1
-        return best if best is not None else self._truncate(content, budget)
+        return full[:low]
 
     def _truncate(self, content: str, budget: int) -> str:
         if self._counter.count(content) <= budget:
@@ -482,20 +536,40 @@ class ContextBuilder:
                 high = middle - 1
         return content[:low]
 
+    def _count_message_tokens(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        visual_text: str | None,
+        visual_tokens: int,
+    ) -> int:
+        """按完整消息序列化结果、工具定义和视觉估算计算上下文用量。
+
+        :param messages: 文本消息与工具交换消息
+        :param tools: 随请求发送的工具定义
+        :param visual_text: 视觉消息的文本部分
+        :param visual_tokens: 视觉附件的独立 token 估算
+        :return: 完整上下文 token 数
+        """
+        counted_messages = list(messages)
+        if visual_text is not None:
+            counted_messages.append({
+                "role": "user",
+                "content": [{"type": "text", "text": visual_text}],
+            })
+        return self._counter.count(
+            json.dumps(counted_messages, ensure_ascii=False)
+        ) + self._counter.count(json.dumps(tools, ensure_ascii=False)) + visual_tokens
+
     @staticmethod
     def _compile_messages(
         high: list[_Layer],
         history: list[_Layer],
-        evidence: list[_Layer],
     ) -> list[dict[str, Any]]:
         question = high[-1]
         instructions = "\n\n".join(item.content for item in high[:-1] if item.content)
         messages: list[dict[str, Any]] = [{"role": "system", "content": instructions}]
         messages.extend({"role": "user", "content": item.content} for item in history)
-        if evidence:
-            messages.append(
-                {"role": "user", "content": "\n\n".join(item.content for item in evidence)}
-            )
         messages.append({"role": "user", "content": question.content})
         return messages
 

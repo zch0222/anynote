@@ -6,10 +6,11 @@
 from core.config import HarnessRuntimeSettings, IndexerRuntimeSettings
 
 
-def test_prefetch_setting_is_disabled_by_default_and_reads_kebab_case():
-    """预取运行配置默认关闭，并支持 Nacos 的 kebab-case 字段。"""
-    assert HarnessRuntimeSettings().prefetch_enabled is False
-    assert HarnessRuntimeSettings.model_validate({"prefetch-enabled": True}).prefetch_enabled is True
+def test_prefetch_setting_is_removed_and_legacy_key_is_ignored():
+    """首轮预取配置已删除，历史 Nacos 残留键不再生效。"""
+    settings = HarnessRuntimeSettings.model_validate({"prefetch-enabled": True})
+    assert "prefetch_enabled" not in HarnessRuntimeSettings.model_fields
+    assert not hasattr(settings, "prefetch_enabled")
 
 
 def test_ocr_settings_default_disabled_and_read_nacos_names():

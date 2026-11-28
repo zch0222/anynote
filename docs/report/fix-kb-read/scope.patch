@@ -1,0 +1,916 @@
+diff --git a/CLAUDE.md b/CLAUDE.md
+index e31ace94..1bfbed2e 100644
+--- a/CLAUDE.md
++++ b/CLAUDE.md
+@@ -290,7 +290,7 @@ M8.4 当时为删除 legacy 定的三条前置条件（M7.6 后端缺口关闭
+ - `docs/cli/` — CLI 前端：`CLI_PLAN.md`（技术方案）、`CLI_MILESTONES.md`（M9.x 进度，**M9.7 地址配置与网关自检修复已完成**——`api-url`/`web-url` 两项独立持久化、`doctor` 探针不再假阳性、生产新增 `api.YOUR_DOMAIN` 网关入口）、`COMMANDS.md`（**生成物**）
+ - `docs/desktop/` — 精简桌面客户端 + 知识库「Git 仓库」模块（**v0.1 草案，2026-10-01，D1–D11 待拍板，未开工**）：`README.md`（摘要与待拍板决策）、`DESKTOP_PLAN.md`（推荐 Electron；主进程持有 Token、渲染进程 CSP `connect-src 'none'`；复用 CLI 的 `/cli/authorize` 浏览器授权；云端知识库 + 本地仓库 Typora 式编辑 + 调系统 git；编辑器保真三层方案 L1 原文兜底 / L2 记住写法 / L3 原样块；旧「令牌交换」链路退役清单）、`GIT_MODULE_PLAN.md`（git 只在桌面端执行，服务端只存绑定 / 游标 / 映射、不连仓库不存凭据；判定表、`git merge-file` 三方合并、崩溃恢复不变式；受笔记权限 `70000` 缺口限制先按个人知识库定位）、`DESKTOP_MILESTONES.md`（M15.0–M15.8）。取代 M8.2 的 Tauri 骨架方向
+ - `docs/manage/` — 服务管理后台前端（**v1.0 已拍板，2026-11-27，D1–D6 已确认，M20.0–M20.7 待开工**）：`README.md`（总览、范围与拍板结论）、`MANAGE_PLAN.md`（`apps/manage`：Vue 3.5 + Nuxt 4 `ssr: false` + Nuxt UI v4 + Nitro BFF；仅 `ADMIN_X` 超管可登录且非超管登录当场服务端销票；独立子域 `manage.YOUR_DOMAIN` / 本地 `:3001` 容器化部署；一期实现 AI 运行概览看板、模型供应商与逻辑模型配置、24 项知识检索参数配置、完整 Agent Trace 检查器，验收后下线 `apps/web` 的 `/settings/providers`；二期预留 `services/manage` 系统管理接入）、`MANAGE_MILESTONES.md`（M20.0–M20.7 执行计划，吸收原 M16.5 检索参数页与 M17.5 Trace 控制台）
+-- `docs/ai-refactor/` — AI 模块重构（**v0.2 破坏性升级实施稿，2026-11-15；D1–D17、P1/P2 均已拍板；无生产环境，不保留旧 AI 路由别名或旧聊天端点兼容映射；M16.0–M16.6 已完成；M16.7 前端接入功能与真实栈验收完成，全仓既有格式门禁处理范围待确认，尚未关闭；M16.4 按调整后的验收范围关闭，真实语义评测移至 M16.8；检索参数管理页面待补；视频总结与任务提交分析两个旧端点仍调用已删除的 Python 接口、当前不可用，已登记暂不处理（见 `AI_MILESTONES.md` M16.9「已知问题」）**；非本次引入的问题不纳入本次重构，验证数据见 `AI_MILESTONES.md`）：`README.md`（摘要、五项要求的对应与决策表）、`AI_RESEARCH.md`（调研报告：AI 链路 15 条缺陷——`services/ai` 按 Reactor 写却跑在 Servlet 栈导致取不到登录用户、三个 Feign 客户端指向不存在的 `anynote-ai`、非请求线程的 Feign 调用不带内部签名等；WebFlux 依赖面；知识库 8 类实体与三套权限口径；AI Agent Handbook 白皮书要点对应）、`AI_REFACTOR_PLAN.md`（三段分工：`services/ai` 业务接入 / `ai-service` Harness / `services/note` 内容与权限权威；按白皮书八类构建对象设计 Harness；Java 去 WebFlux 改 Spring MVC + 虚拟线程，网关与 notify 不在范围；Python 仍是 FastAPI + Nacos 注册，补内部签名、测试、容器化）、`KNOWLEDGE_RETRIEVAL_PLAN.md`（一期只读的知识检索 Agent：统一语料模型、两段式权限、索引完整性与规则版本、向量开关、水位、八个 `kb_*` 工具、证据与评测）、`PDF_OCR_VISION_PLAN.md`（OCR 建索引、原页图像精读；schema 4、RapidOCR、受限按页渲染、临时多模态图片通道与视觉发送审计）、`AI_MILESTONES.md`（M16.0–M18，原 M16.4 历史记录与重开状态分开保留；M18 记录 OCR/视觉验收及未关闭项）、`M16_4_ACCEPTANCE_AUDIT.md`（独立失败报告，不覆盖历史）、`M16_4_REPAIR_ACCEPTANCE.md`（固定九类、时延与清理的可重跑验收及原始证据；真实语义评测移至 M16.8）、`KNOWLEDGE_AGENT_V3_PLAN.md`（知识库 Agent 版本 3：首轮预取默认关闭、纯文本回复即申请完成、校验分级与回答标注、失败按类别给文案，附顺带发现的问题；**2026-11-17 已实施并完成 57 次真实模型重放**）、`KNOWLEDGE_AGENT_V3_CODE_REVIEW.md`（版本 3 代码实现评估，2026-11-17：结论良好，问题清单 1 高 3 中 8 低；代码下标问题已于 2026-11-18 修复，其余问题不在本批范围）、`AGENT_TRACE_VIEW_PLAN.md`（Agent 运行过程展示方案，**T1–T8 已于 2026-11-18 拍板，M17.0–M17.4 已实现并于 2026-11-21 完成评估修复，M17.5、M17.6 未开始**：对话界面流式展示思考与工具调用，按读者在服务端投影脱敏，思考过程不出现用户无权访问的文档；管理控制台看完整 Trace；用户页面暂不展示轨迹）、`AGENT_TRACE_VIEW_CODE_REVIEW.md`（M17 实现评估与修复方案，2026-11-21：结构符合方案，但有 8 处阻断级缺陷，包括跨用户思考串流、Trace 全文开关失效、刷新回放不可用；含逐项修复方案、验收标准与修复批次；**2026-11-21 已按破坏性升级实施修复**：Nacos 过程展示开关全部去掉、事件与过程视图行统一 `id`、Java 去掉白名单改强类型、思考截断字数移到供应商表，门禁与 8.3 真实栈核对已通过，Playwright 用例待执行，第 0 节是修复记录；契约见 `.claude/openspec/changes/2026-11-21-agent-trace-view-repair.md`）、`AGENT_TRACE_VIEW_E2E.md`（M17 Playwright 端到端验收说明，2026-11-21：脚本化模型三轮输出思考与工具调用，编排脚本临时配置供应商与 `agent_main`、结束后原样恢复，桌面与移动端各一条用例的逐步断言、事后核对与通过标准；**待执行**，需先重新填写 stepfun 的 Key）、`AGENT_OUTPUT_TEXT_PLAN.md`（Agent 回答文本处理优化方案，**2026-11-18 已拍板并实现；离线、单测与真实栈验证完成，真实模型重放待主密钥**：后端保留普通回答原文，引用编号两端在解析阶段按同一规则识别并共享用例；外链新标签打开，图片仅放行同源文件对象重定向；删除专用澄清终态并补历史引用说明；只涉及 AI Agent 模块，不动笔记模块）。修复契约见 `.claude/openspec/changes/2026-11-15-indexing-integrity-repair.md`（schema 3、规则版本、标题重嵌、完整性核验与可读过渡状态）。解除 M7.6 第 1 条的后端阻塞
++- `docs/ai-refactor/` — AI 模块重构（**v0.2 破坏性升级实施稿，2026-11-15；D1–D17、P1/P2 均已拍板；无生产环境，不保留旧 AI 路由别名或旧聊天端点兼容映射；M16.0–M16.6 已完成；M16.7 前端接入功能与真实栈验收完成，全仓既有格式门禁处理范围待确认，尚未关闭；M16.4 按调整后的验收范围关闭，真实语义评测移至 M16.8；检索参数管理页面待补；视频总结与任务提交分析两个旧端点仍调用已删除的 Python 接口、当前不可用，已登记暂不处理（见 `AI_MILESTONES.md` M16.9「已知问题」）**；非本次引入的问题不纳入本次重构，验证数据见 `AI_MILESTONES.md`）：`README.md`（摘要、五项要求的对应与决策表）、`AI_RESEARCH.md`（调研报告：AI 链路 15 条缺陷——`services/ai` 按 Reactor 写却跑在 Servlet 栈导致取不到登录用户、三个 Feign 客户端指向不存在的 `anynote-ai`、非请求线程的 Feign 调用不带内部签名等；WebFlux 依赖面；知识库 8 类实体与三套权限口径；AI Agent Handbook 白皮书要点对应）、`AI_REFACTOR_PLAN.md`（三段分工：`services/ai` 业务接入 / `ai-service` Harness / `services/note` 内容与权限权威；按白皮书八类构建对象设计 Harness；Java 去 WebFlux 改 Spring MVC + 虚拟线程，网关与 notify 不在范围；Python 仍是 FastAPI + Nacos 注册，补内部签名、测试、容器化）、`KNOWLEDGE_RETRIEVAL_PLAN.md`（一期只读的知识检索 Agent：统一语料模型、两段式权限、索引完整性与规则版本、向量开关、水位、八个 `kb_*` 工具、证据与评测）、`PDF_OCR_VISION_PLAN.md`（OCR 建索引、原页图像精读；schema 4、RapidOCR、受限按页渲染、临时多模态图片通道与视觉发送审计）、`AI_MILESTONES.md`（M16.0–M18，原 M16.4 历史记录与重开状态分开保留；M18 记录 OCR/视觉验收及未关闭项）、`M16_4_ACCEPTANCE_AUDIT.md`（独立失败报告，不覆盖历史）、`M16_4_REPAIR_ACCEPTANCE.md`（固定九类、时延与清理的可重跑验收及原始证据；真实语义评测移至 M16.8）、`KNOWLEDGE_AGENT_V3_PLAN.md`（知识库 Agent 版本 3：首轮预取默认关闭、纯文本回复即申请完成、校验分级与回答标注、失败按类别给文案，附顺带发现的问题；2026-11-28 起首轮预取已彻底删除；**2026-11-17 已实施并完成 57 次真实模型重放**）、`KNOWLEDGE_AGENT_V3_CODE_REVIEW.md`（版本 3 代码实现评估，2026-11-17：结论良好，问题清单 1 高 3 中 8 低；代码下标问题已于 2026-11-18 修复，其余问题不在本批范围）、`AGENT_TRACE_VIEW_PLAN.md`（Agent 运行过程展示方案，**T1–T8 已于 2026-11-18 拍板，M17.0–M17.4 已实现并于 2026-11-21 完成评估修复，M17.5、M17.6 未开始**：对话界面流式展示思考与工具调用，按读者在服务端投影脱敏，思考过程不出现用户无权访问的文档；管理控制台看完整 Trace；用户页面暂不展示轨迹）、`AGENT_TRACE_VIEW_CODE_REVIEW.md`（M17 实现评估与修复方案，2026-11-21：结构符合方案，但有 8 处阻断级缺陷，包括跨用户思考串流、Trace 全文开关失效、刷新回放不可用；含逐项修复方案、验收标准与修复批次；**2026-11-21 已按破坏性升级实施修复**：Nacos 过程展示开关全部去掉、事件与过程视图行统一 `id`、Java 去掉白名单改强类型、思考截断字数移到供应商表，门禁与 8.3 真实栈核对已通过，Playwright 用例待执行，第 0 节是修复记录；契约见 `.claude/openspec/changes/2026-11-21-agent-trace-view-repair.md`）、`AGENT_TRACE_VIEW_E2E.md`（M17 Playwright 端到端验收说明，2026-11-21：脚本化模型三轮输出思考与工具调用，编排脚本临时配置供应商与 `agent_main`、结束后原样恢复，桌面与移动端各一条用例的逐步断言、事后核对与通过标准；**待执行**，需先重新填写 stepfun 的 Key）、`AGENT_OUTPUT_TEXT_PLAN.md`（Agent 回答文本处理优化方案，**2026-11-18 已拍板并实现；离线、单测与真实栈验证完成，真实模型重放待主密钥**：后端保留普通回答原文，引用编号两端在解析阶段按同一规则识别并共享用例；外链新标签打开，图片仅放行同源文件对象重定向；删除专用澄清终态并补历史引用说明；只涉及 AI Agent 模块，不动笔记模块）。修复契约见 `.claude/openspec/changes/2026-11-15-indexing-integrity-repair.md`（schema 3、规则版本、标题重嵌、完整性核验与可读过渡状态）。解除 M7.6 第 1 条的后端阻塞
+ - `docs/mobile/` — 移动端适配：`MOBILE_PLAN.md`（技术方案）、`MOBILE_MILESTONES.md`（M10.0–M10.5 进度 + 验收记录 + 与方案的偏差）、`UI_INVENTORY.md`（开工前逐页核对证据）。**M10.0–M10.4 已实现**（2026-09-12，分支 `feat/mobile-foundation`，未并 `dev`）：21 条 `/m/*` 路由落在 `apps/web` 的 `app/(mobile)/m/**` 路由段、不新开应用（认证 Cookie 是 host-only + `sameSite=strict`，刷新锁是进程级）；入口做 UA 分流（`?desktop=1` 逃生口 + 非身份的 `anynote_view` 偏好 Cookie），登录后落 `/m/dashboard`。**2026-09-16（M12 UI 补稿）补跑了移动端 E2E 与 Lighthouse**：`mobile-*.spec.ts` 41 条用例全绿、`lighthouse:budget:mobile` 5 条路由全达标（login 93 / m-dashboard 89 / m-notes 87 / m-docs 85 / m-ai-chat 89，门槛 85）——其中 `/m/dashboard` 修前 74 未达标，根因是 CLS 0.286，修后 0.024。**仍未做**：真机验收（见里程碑「验收记录」）。契约登记见 `.claude/openspec/changes/2026-09-12-mobile-route-segment.md`，逐文件清单见 `docs/changelist/2026-09-12-mobile-adaptation.md`
+ - `docs/minio/` — 对象存储链路：`MINIO_PLAN.md`（MinIO 修复方案 v1.0，2026-09-12）+ `MINIO_MILESTONES.md`（**M11.0–M11.5 已实施**，含逐项验收记录）。覆盖 note 侧上传任务端点补齐、MinIO 双 endpoint（内网 `endPoint` + 浏览器 `publicEndPoint`）、compose 建桶初始化、独立子域的 Nginx 反代与 CORS；§2 记录 9 条已核对的现状事实（含 `fileSize` 单位 bug 与 7 天预签名 URL 问题），§11 的 4 项待拍板已按建议落地（D3 仍为「本期不接」，协同文档图片另开工单）；逐文件清单见 `docs/changelist/2026-09-12-minio-note-image-upload.md`
+ - `docs/ui/` — UI 补稿（里程碑 M12）：`UI补稿设计图.md`（**设计依据**，2026-09-16 定稿：10 个页面 / 40 块画板 / 662 条图例，D-xx 桌面、M-xx 移动、F-xx 跳转流程、Q-xx 规范核对；**2026-09-19 并入官网首页 D-19 / M-14**，来自独立画布「Anynote 官网首页设计」，浅深各一版，编号表相应变为 D 19 / M 14）+ `ui-supplement/`（2 倍分辨率 PNG，屏幕类画板另附深色版）+ `UI补稿落地改造方案.md`（**落地依据**：逐任务写画板 / 文件 / 要点 / 测试 / 验收，附录 A 是 162 条改动的逐条落点、附录 B 是第 4 轮 5 块新画板的完整图例）。**视觉数值以画板图例为准**，方案只写代码怎么落。范围决定见方案 §1.3（慕课/任务只属于知识库、删 `/wikis`、输入框圆角 10、AI 页面暂不出稿），设计稿与后端事实的 5 处冲突及处理见 §1.4。两份实拍核对报告：**`UI检查报告.md`（2026-09-16）**：31 块屏幕画板全部用真实浏览器实拍、与画板同几何裁剪后并排比对的结果，含 21 高 / 24 中 / 11 低的发现清单、路由与动作走查、以及一条重要结论——**多数发现不在附录 A 的 162 条里**（卡片外壳、H1 字阶、列宽、表格列数、列表列头等属于"画板上有、图例没编号"的盲区），逐项修复清单见 `docs/changelist/2026-09-16-ui-audit-fixes.md`；**`2026-09-19-移动端设计还原度核对报告.md`**：对**线上** `/m/*` 在 390×844 下的逐页核对（结论是视觉还原度中等、尚未达标），实拍证据在同名目录 `mobile-audit-2026-09-19/`，**该批 V01–V22 已于 2026-09-20 全部修复并经真实浏览器逐页复验**（含两条核对清单外的追加修复：移动端分段控件全圆化、搜索设置行图标映射），逐文件清单见 `docs/changelist/2026-09-20-mobile-audit-fixes.md`。配套审计脚本 `apps/web/scripts/ui-audit-{capture,zoom}.mjs`（前者修掉了原 `ui-supplement-compare.mjs` 未切换主题、深色截图恒等于浅色的问题）
+diff --git a/ai-service/core/config.py b/ai-service/core/config.py
+index 05e27f9e..d0afe44d 100644
+--- a/ai-service/core/config.py
++++ b/ai-service/core/config.py
+@@ -35,7 +35,6 @@ class HarnessRuntimeSettings(BaseModel):
+     large_result_chars: int = Field(default=2000, ge=200, le=100000)
+     large_result_preview_chars: int = Field(default=500, ge=50, le=10000)
+     model_max_attempts: int = Field(default=2, ge=1, le=5)
+-    prefetch_enabled: bool = False
+     reasoning_batch_chars: int = Field(default=64, ge=8, le=2000)
+     reasoning_batch_interval_ms: int = Field(default=100, ge=20, le=2000)
+     trace_result_max_chars: int = Field(default=10000, ge=500, le=100000)
+diff --git a/ai-service/harness/action/plane.py b/ai-service/harness/action/plane.py
+index 965c7529..7ce0c5f0 100644
+--- a/ai-service/harness/action/plane.py
++++ b/ai-service/harness/action/plane.py
+@@ -123,7 +123,7 @@ class ActionPlane:
+         """将完整行动结果压缩成可写回状态的观察。
+ 
+         超过展示长度的结果全文留在工作区。JSON 对象结果压成同一长度内的结构化预览，保留元数据与完整条目；
+-        其他结果按 ``large_result_preview_chars`` 截取。观察记下本次调用登记的证据编号，不进入模型上下文。
++        其他结果按 ``large_result_preview_chars`` 截取。观察记下本次调用登记的证据编号。
+ 
+         :param run: 当前运行
+         :param result: 完整行动结果
+diff --git a/ai-service/harness/action/preview.py b/ai-service/harness/action/preview.py
+index 5d1784f9..19c0c3b6 100644
+--- a/ai-service/harness/action/preview.py
++++ b/ai-service/harness/action/preview.py
+@@ -33,6 +33,30 @@ def _prior_omitted(value: dict[str, Any]) -> dict[str, int] | None:
+     return dict(omitted) if valid else None
+ 
+ 
++def _document_content_preview(value: dict[str, Any], budget: int) -> str | None:
++    """收缩单文档对象的正文字段并保留其他元数据。
++
++    :param value: 解析后的结果对象
++    :param budget: 预览的字符上限
++    :return: 预览文本；没有正文字段或元数据本身超出预算时返回 None
++    """
++    content = value.get("content")
++    if not isinstance(content, str) or not content:
++        return None
++    if len(_dumps({**value, "content": ""})) > budget:
++        return None
++    best = None
++    low, high = 0, len(content)
++    while low <= high:
++        middle = (low + high) // 2
++        preview = _dumps({**value, "content": content[:middle]})
++        if len(preview) <= budget:
++            best, low = preview, middle + 1
++        else:
++            high = middle - 1
++    return best
++
++
+ def structured_preview(content: str, budget: int) -> str | None:
+     """把超长的 JSON 对象结果压成不超过预算的合法 JSON。
+ 
+@@ -60,7 +84,7 @@ def structured_preview(content: str, budget: int) -> str | None:
+         if isinstance(item, list) and any(isinstance(entry, dict) for entry in item)
+     ]
+     if not lists and not prior:
+-        return None
++        return _document_content_preview(value, budget)
+     preview = {key: [] if key in lists else item for key, item in value.items()}
+     omitted = dict(prior)
+     for key in lists:
+diff --git a/ai-service/harness/context/builder.py b/ai-service/harness/context/builder.py
+index a0011779..3ff33f35 100644
+--- a/ai-service/harness/context/builder.py
++++ b/ai-service/harness/context/builder.py
+@@ -118,10 +118,6 @@ class ContextBuilder:
+         run.hints.clear()
+         high = self._fixed_layers(run, tools, active_hints)
+         history_layers = [self._history_layer(index, item) for index, item in enumerate(history)]
+-        # 结构化行（清单、目录、关系）已带 evidenceId 出现在工具结果里，不再以证据层重复发送
+-        evidence_layers = [
+-            self._evidence_layer(run, item) for item in run.workspace.evidence if not item.structured
+-        ]
+         high.append(
+             _Layer(
+                 scope="run",
+@@ -142,13 +138,10 @@ class ContextBuilder:
+         remaining = max(0, run.runtime.context_tokens - fixed_tokens - visual_tokens)
+         exchange_messages, exchange_layers = self._exchange_messages(run.tool_exchanges, remaining // 2)
+         remaining = max(0, remaining - sum(self._counter.count(item.content) for item in exchange_layers))
+-        history_budget = remaining * 3 // 10
+-        evidence_budget = remaining - history_budget
+-        selected_history = self._fit_layers(history_layers, history_budget, reverse=True)
+-        selected_evidence = self._fit_layers(evidence_layers, evidence_budget)
++        selected_history = self._fit_layers(history_layers, remaining, reverse=True)
+         selected_history.reverse()
+-        selected = [*high, *selected_history, *selected_evidence, *exchange_layers]
+-        messages = self._compile_messages(high, selected_history, selected_evidence)
++        selected = [*high, *selected_history, *exchange_layers]
++        messages = self._compile_messages(high, selected_history)
+         messages.extend(exchange_messages)
+         counted_messages = list(messages)
+         if visual_attachments:
+@@ -486,16 +479,11 @@ class ContextBuilder:
+     def _compile_messages(
+         high: list[_Layer],
+         history: list[_Layer],
+-        evidence: list[_Layer],
+     ) -> list[dict[str, Any]]:
+         question = high[-1]
+         instructions = "\n\n".join(item.content for item in high[:-1] if item.content)
+         messages: list[dict[str, Any]] = [{"role": "system", "content": instructions}]
+         messages.extend({"role": "user", "content": item.content} for item in history)
+-        if evidence:
+-            messages.append(
+-                {"role": "user", "content": "\n\n".join(item.content for item in evidence)}
+-            )
+         messages.append({"role": "user", "content": question.content})
+         return messages
+ 
+diff --git a/ai-service/harness/runtime.py b/ai-service/harness/runtime.py
+index 43fe8ecf..5327ee4b 100644
+--- a/ai-service/harness/runtime.py
++++ b/ai-service/harness/runtime.py
+@@ -77,7 +77,7 @@ class RunManager:
+                 ),
+             )
+             self._middlewares.append(
+-                RetrievalSessionMiddleware(self._retrieval_store, self._registry.get("kb_search"))
++                RetrievalSessionMiddleware(self._retrieval_store)
+             )
+         self._harness = Harness(model, registry=self._registry, middlewares=self._middlewares)
+         self._sessions: dict[str, RunSession] = {}
+diff --git a/ai-service/retrieval/search.py b/ai-service/retrieval/search.py
+index f4ca9278..7bd1e282 100644
+--- a/ai-service/retrieval/search.py
++++ b/ai-service/retrieval/search.py
+@@ -345,6 +345,7 @@ class HybridSearcher:
+                 "title": hit.title,
+                 "kbId": auth.kb_id,
+                 "locator": locator,
++                "content": text,
+                 "authority": hit.authority,
+                 "contentMode": hit.content_mode,
+                 "extractionMode": hit.extraction_mode,
+diff --git a/ai-service/retrieval/session.py b/ai-service/retrieval/session.py
+index 8019659e..4394386c 100644
+--- a/ai-service/retrieval/session.py
++++ b/ai-service/retrieval/session.py
+@@ -3,8 +3,6 @@
+ @author 称霸幼儿园
+ """
+ 
+-import asyncio
+-import time
+ from collections.abc import Awaitable
+ from typing import Any, TypeVar
+ 
+@@ -16,7 +14,6 @@ from core.config import HarnessRuntimeSettings
+ from core.logger import get_logger
+ from harness.action.plane import FatalActionError, ToolExecutionError
+ from harness.action.policy import BoundAction
+-from harness.action.registry import ToolSpec
+ from harness.middleware import HarnessMiddleware, Hook, MiddlewareContext, MiddlewareDecision
+ from harness.models import ActionErrorCategory, ChatMessage, RunContext, RunScope, RunWorkspace
+ from models.catalog import ModelCatalogSnapshot
+@@ -69,7 +66,6 @@ class RetrievalSession:
+         self._visual_pages = 0
+         self.evidence = EvidenceRegistry()
+         self._scope: KnowledgeScope | None = None
+-        self.prefetched = False
+         self._logger = get_logger(__name__)
+ 
+     @property
+@@ -294,18 +290,17 @@ class RetrievalSessionStore:
+ 
+ 
+ class RetrievalSessionMiddleware(HarnessMiddleware):
+-    """准备权限范围、首轮检索并管理检索会话生命周期。
++    """准备权限范围并管理检索会话生命周期。
+ 
+     @author 称霸幼儿园
+     """
+ 
+-    def __init__(self, store: RetrievalSessionStore, prefetch_tool: ToolSpec | None = None):
++    def __init__(self, store: RetrievalSessionStore):
+         self._store = store
+-        self._prefetch_tool = prefetch_tool
+         self._logger = get_logger(__name__)
+ 
+     async def handle(self, context: MiddlewareContext) -> MiddlewareDecision:
+-        """准备权限范围、预取首轮证据并在运行结束时释放会话。
++        """准备权限范围并在运行结束时释放会话。
+ 
+         :param context: 中间件输入
+         :return: 放行决定
+@@ -326,15 +321,6 @@ class RetrievalSessionMiddleware(HarnessMiddleware):
+                 raise
+             run.scope_summary = self._scope_summary(run.request.scope, scope)
+             run.scope_knowledge_bases = {item.kb_id: item.name for item in scope.knowledge_bases if item.name}
+-        elif (
+-            context.hook == Hook.BEFORE_PREPARE
+-            and self._prefetch_tool is not None
+-            and run.runtime.prefetch_enabled
+-        ):
+-            session = self._store.for_run(run)
+-            if not session.prefetched:
+-                session.prefetched = True
+-                await self._prefetch(context)
+         if context.hook == Hook.AFTER_RUN:
+             self._store.release(context.run.run_id)
+         return MiddlewareDecision()
+@@ -391,83 +377,6 @@ class RetrievalSessionMiddleware(HarnessMiddleware):
+         ref, _, subtype = key.partition("#")
+         return ref, subtype or None
+ 
+-    async def _prefetch(self, context: MiddlewareContext) -> None:
+-        """以原始问题执行一次检索并写入证据工作区。
+-
+-        :param context: Harness 挂载点输入
+-        """
+-        from tools.knowledge.args import KbSearchArgs
+-
+-        started = time.monotonic()
+-        call_id = f"prefetch-{context.run.run_id}"
+-        if context.events is not None:
+-            await context.events.emit(
+-                "tool.started",
+-                {
+-                    "id": call_id,
+-                    "name": self._prefetch_tool.name,
+-                    "summary": self._prefetch_tool.summary,
+-                },
+-            )
+-        try:
+-            arguments = KbSearchArgs(query=context.run.request.input)
+-            action = BoundAction(
+-                run_id=context.run.run_id,
+-                agent_version=context.run.agent.version,
+-                access_token=context.run.access_token,
+-                tool=self._prefetch_tool,
+-                arguments=arguments,
+-                scope=context.run.request.scope,
+-                model_snapshot=context.run.model_snapshot,
+-                runtime=context.run.runtime,
+-                workspace=context.run.workspace,
+-                ocr_enabled=context.run.ocr_enabled,
+-                call_id=call_id,
+-            )
+-            output = await asyncio.wait_for(
+-                self._prefetch_tool.handler(arguments, action),
+-                timeout=context.run.runtime.tool_timeout_s,
+-            )
+-            context.run.workspace.add_evidence(
+-                [
+-                    item.model_copy(update={"selected_reason": "按原句预先检索的候选"})
+-                    for item in output.evidence or []
+-                ]
+-            )
+-            result = {
+-                "id": call_id,
+-                "name": self._prefetch_tool.name,
+-                "status": "PARTIAL" if output.partial else "SUCCESS",
+-                "hitCount": len(output.evidence or []),
+-                "durationMs": int((time.monotonic() - started) * 1000),
+-                "errorCategory": None,
+-                "retryable": False,
+-            }
+-        except ToolExecutionError as error:
+-            context.run.hints.append(f"首轮检索未完成：{error}")
+-            result = {
+-                "id": call_id,
+-                "name": self._prefetch_tool.name,
+-                "status": "FAILED",
+-                "hitCount": 0,
+-                "durationMs": int((time.monotonic() - started) * 1000),
+-                "errorCategory": error.category.value,
+-                "retryable": error.retryable,
+-            }
+-        except TimeoutError:
+-            context.run.hints.append("首轮检索未完成：TOOL_TIMEOUT")
+-            result = {
+-                "id": call_id,
+-                "name": self._prefetch_tool.name,
+-                "status": "FAILED",
+-                "hitCount": 0,
+-                "durationMs": int((time.monotonic() - started) * 1000),
+-                "errorCategory": ActionErrorCategory.TOOL_TIMEOUT.value,
+-                "retryable": True,
+-            }
+-        if context.events is not None:
+-            await context.events.emit("tool.finished", result)
+-
+     @staticmethod
+     def _scope_summary(run_scope: RunScope | None, scope: KnowledgeScope | None) -> str:
+         """生成只含本次范围名称与实体标识的摘要。
+diff --git a/ai-service/tests/test_action_preview.py b/ai-service/tests/test_action_preview.py
+index 06532d40..02f9c257 100644
+--- a/ai-service/tests/test_action_preview.py
++++ b/ai-service/tests/test_action_preview.py
+@@ -59,6 +59,34 @@ def test_shrinking_a_preview_again_accumulates_omitted_counts():
+     assert payload["count"] == 40
+ 
+ 
++def test_single_document_content_is_shrunk_as_valid_json():
++    """单文档结果预算不足时收缩正文字段，保留合法 JSON 与定位元数据。"""
++    body = "正文" * 400
++    content = _dumps({
++        "evidenceId": "E1",
++        "ref": "note:1",
++        "subtype": None,
++        "title": "笔记",
++        "locator": {"offset": 0, "heading": "第一章"},
++        "truncated": False,
++        "nextOffset": None,
++        "notices": [],
++        "content": body,
++    })
++
++    preview = structured_preview(content, 300)
++    payload = json.loads(preview)
++
++    assert len(preview) <= 300
++    assert payload["evidenceId"] == "E1"
++    assert payload["ref"] == "note:1"
++    assert payload["locator"] == {"offset": 0, "heading": "第一章"}
++    assert payload["truncated"] is False
++    assert payload["content"]
++    assert body.startswith(payload["content"])
++    assert len(payload["content"]) < len(body)
++
++
+ def test_unstructured_content_has_no_structured_preview():
+     """非 JSON、顶层不是对象、没有对象列表时交还调用方按字符截取。"""
+     assert structured_preview("x" * 300, 100) is None
+diff --git a/ai-service/tests/test_config.py b/ai-service/tests/test_config.py
+index c7768882..e480b2bd 100644
+--- a/ai-service/tests/test_config.py
++++ b/ai-service/tests/test_config.py
+@@ -6,10 +6,11 @@
+ from core.config import HarnessRuntimeSettings, IndexerRuntimeSettings
+ 
+ 
+-def test_prefetch_setting_is_disabled_by_default_and_reads_kebab_case():
+-    """预取运行配置默认关闭，并支持 Nacos 的 kebab-case 字段。"""
+-    assert HarnessRuntimeSettings().prefetch_enabled is False
+-    assert HarnessRuntimeSettings.model_validate({"prefetch-enabled": True}).prefetch_enabled is True
++def test_prefetch_setting_is_removed_and_legacy_key_is_ignored():
++    """首轮预取配置已删除，历史 Nacos 残留键不再生效。"""
++    settings = HarnessRuntimeSettings.model_validate({"prefetch-enabled": True})
++    assert "prefetch_enabled" not in HarnessRuntimeSettings.model_fields
++    assert not hasattr(settings, "prefetch_enabled")
+ 
+ 
+ def test_ocr_settings_default_disabled_and_read_nacos_names():
+diff --git a/ai-service/tests/test_context.py b/ai-service/tests/test_context.py
+index 394e5b9c..1912911a 100644
+--- a/ai-service/tests/test_context.py
++++ b/ai-service/tests/test_context.py
+@@ -58,30 +58,25 @@ def test_history_summary_uses_structured_flag_instead_of_content_prefix():
+     assert generated.transform == "SUMMARY"
+ 
+ 
+-async def test_large_evidence_uses_workspace_reference_and_untrusted_delimiter():
+-    """大证据不原文进窗口，清单记录引用与不可信层级。"""
++async def test_workspace_evidence_is_not_injected_before_question():
++    """工具登记的证据只随对应 tool 消息进入上下文，不在问题前单独注入。"""
+     run = make_run()
+-    run.runtime.large_result_chars = 20
+-    run.runtime.large_result_preview_chars = 8
+     run.workspace.add_evidence(
+         [
+             EvidenceItem(
+                 evidence_id="e1",
+                 source_type="note",
+                 source_id="note:1#2",
+-                content="abcdefghijklmnopqrstuvwxyz123456",
++                content="不应单独注入的正文",
+                 version="7",
+                 permission_basis="成员",
+             )
+         ]
+     )
+-    model = ScriptedModel([])
+-    result = await ContextBuilder(model, CharacterCounter()).build(run, [])
+-    evidence = next(item for item in result.manifest.entries if item.source_type == "note")
+-    assert evidence.transform == "REFERENCE"
+-    assert evidence.trust_level == "UNTRUSTED_CONTENT"
+-    assert evidence.permission_basis == "成员"
+-    assert "完整结果引用: result:" in result.messages[-2]["content"]
++    result = await ContextBuilder(ScriptedModel([]), CharacterCounter()).build(run, [])
++
++    assert all("不应单独注入的正文" not in str(message.get("content")) for message in result.messages)
++    assert all(entry.source_type != "note" for entry in result.manifest.entries)
+ 
+ 
+ async def test_context_budget_rejects_overflow_instead_of_calling_model():
+diff --git a/ai-service/tests/test_harness_knowledge_agent.py b/ai-service/tests/test_harness_knowledge_agent.py
+index 42617cb0..9e9d31e2 100644
+--- a/ai-service/tests/test_harness_knowledge_agent.py
++++ b/ai-service/tests/test_harness_knowledge_agent.py
+@@ -17,6 +17,7 @@ from retrieval.search import SearchOutcome
+ from retrieval.session import RetrievalSessionMiddleware, RetrievalSessionStore
+ from tests.conftest import CharacterCounter
+ from retrieval.models import (
++    ContentResult,
+     KnowledgeScope,
+     QueryResult,
+     QueryRow,
+@@ -33,8 +34,8 @@ from harness.models import ModelChunk, RunState, ToolCall
+ from harness.verify.framework import VerificationIssue
+ 
+ 
+-class PrefetchSearcher:
+-    """记录原始首轮查询并返回预设证据。
++class StaticSearcher:
++    """记录检索请求并返回预设证据。
+ 
+     @author 称霸幼儿园
+     """
+@@ -97,23 +98,25 @@ async def _execute(
+     force_finish: bool = False,
+     history=None,
+ ):
+-    """挂载知识工具与首轮中间件并收集运行事件。"""
++    """挂载知识工具与检索会话中间件并收集运行事件。"""
+     knowledge = knowledge or FakeKnowledgeClient()
+     index = FakeIndexReader()
+     store = RetrievalSessionStore(knowledge, index)  # type: ignore[arg-type]
+-    searcher = PrefetchSearcher(evidence)
++    searcher = StaticSearcher(evidence)
+     registry = ToolRegistry()
+     register_knowledge_tools(registry, KnowledgeToolContext(store=store, searcher=searcher))
+     harness = Harness(
+         model,
+         registry=registry,
+-        middlewares=[RetrievalSessionMiddleware(store, registry.get("kb_search"))],
++        middlewares=[RetrievalSessionMiddleware(store)],
+         context_builder=ContextBuilder(model, CharacterCounter()),
+     )
+     run = _run()
+     if history is not None:
+         run.history = list(history)
+-    run.runtime = runtime or HarnessRuntimeSettings(prefetch_enabled=True)
++    run.runtime = runtime or HarnessRuntimeSettings()
++    if evidence:
++        run.workspace.add_evidence(list(evidence))
+     run.force_finish = force_finish
+     bus = EventBus(run.run_id)
+     await harness.run(run, bus)
+@@ -136,8 +139,36 @@ def _evidence() -> EvidenceItem:
+     )
+ 
+ 
+-async def test_first_turn_prefetch_is_hidden_until_citation_validation_finishes():
+-    """首轮预取使用原问题；回答取自 agent_finish.answer，助手正文里的过程话术不会发出。"""
++async def test_model_decides_to_read_and_receives_content_in_tool_message():
++    """模型自行调用 kb_read 后，正文只随对应 tool 消息返回，不在问题前倒插。"""
++    knowledge = FakeKnowledgeClient()
++    knowledge.allow("note:1")
++    knowledge.contents["note:1"] = [ContentResult(ref="note:1", title="笔记", content="笔记正文")]
++    model = ScriptedModel(
++        [
++            ScriptStep([ModelChunk(tool_calls=[ToolCall(call_id="read-1", name="kb_read", arguments={"ref": "note:1"})])]),
++            ScriptStep([_finish("finish-read", _tool_arguments("ANSWERED", answer="读到正文[1]", quote="笔记正文"))]),
++        ]
++    )
++
++    run, _searcher, calls, events = await _execute(model, [], knowledge, runtime=HarnessRuntimeSettings())
++    first_contents = [str(item.get("content")) for item in calls[0]["messages"]]
++    second_messages = calls[1]["messages"]
++    tool_message = next(item for item in second_messages if item.get("tool_call_id") == "read-1")
++    payload = json.loads(tool_message["content"][len(EVIDENCE_BEGIN) + 1 : -len(EVIDENCE_END) - 1])
++
++    assert run.outcome == RunOutcome.ANSWERED
++    assert all("笔记正文" not in content for content in first_contents)
++    assert payload["content"] == "笔记正文"
++    assert not any(
++        item["role"] == "user" and "笔记正文" in str(item.get("content"))
++        for item in second_messages
++    )
++    assert next(event for event in events if event.type == "citation").data["evidenceId"] == "E1"
++
++
++async def test_answer_text_is_hidden_until_citation_validation_finishes():
++    """回答取自 agent_finish.answer，助手正文里的过程话术不会发出。"""
+     model = ScriptedModel(
+         [
+             ScriptStep(
+@@ -152,11 +183,10 @@ async def test_first_turn_prefetch_is_hidden_until_citation_validation_finishes(
+     run, searcher, calls, events = await _execute(model, [_evidence()])
+     visible = [event for event in events if not event.type.startswith("trace.")]
+ 
+-    assert len(searcher.requests) == 1
+-    assert searcher.requests[0].query == "原始用户问题"
++    assert searcher.requests == []
++    assert not any(event.type == "tool.started" and event.data["name"] == "kb_search" for event in visible)
+     registered = {item["function"]["name"] for item in calls[0]["tools"]}
+     assert registered == {*KNOWLEDGE_TOOL_NAMES, "agent_finish"}
+-    assert any("这是可核对原文" in item["content"] for item in calls[0]["messages"])
+     assert run.state == RunState.COMPLETED
+     assert run.outcome == RunOutcome.ANSWERED
+     assert _deltas(visible) == ["结论[1]"]
+@@ -544,34 +574,20 @@ async def test_plain_text_answer_is_a_completion_request_without_finish_tool():
+     assert finished.data["answerNotices"] == []
+ 
+ 
+-async def test_prefetch_defaults_off_for_conversation_and_can_be_enabled_with_candidate_label():
+-    """默认问候不预取且标注非知识库；开启时预取证据标为原句候选。"""
++async def test_conversation_does_not_trigger_automatic_search():
++    """与知识库无关的问候直接回答，不在首轮替模型检索。"""
+     greeting = ScriptedModel([ScriptStep([ModelChunk(text_delta="你好，很高兴帮助你。")])])
+     run, searcher, _calls, events = await _execute(
+         greeting,
+-        [_evidence()],
++        [],
+         runtime=HarnessRuntimeSettings(),
+     )
+-    greeting_finished = next(event for event in events if event.type == "run.finished")
++    finished = next(event for event in events if event.type == "run.finished")
+ 
+     assert searcher.requests == []
++    assert not any(event.type == "tool.started" and event.data["name"] == "kb_search" for event in events)
+     assert run.outcome == RunOutcome.ANSWERED
+-    assert greeting_finished.data["answerNotices"] == ["NOT_FROM_KNOWLEDGE"]
+-
+-    prefetched = ScriptedModel([ScriptStep([ModelChunk(text_delta="结论[1]")])])
+-    _run, enabled_searcher, _calls, enabled_events = await _execute(
+-        prefetched,
+-        [_evidence()],
+-        runtime=HarnessRuntimeSettings(prefetch_enabled=True),
+-    )
+-    context_trace = next(event for event in enabled_events if event.type == "trace.context")
+-    evidence_entry = next(
+-        item
+-        for item in context_trace.data["attributes"]["manifest"]["entries"]
+-        if item["sourceType"] == "note"
+-    )
+-    assert enabled_searcher.requests[0].query == "原始用户问题"
+-    assert evidence_entry["selectedReason"] == "按原句预先检索的候选"
++    assert finished.data["answerNotices"] == ["NOT_FROM_KNOWLEDGE"]
+ 
+ 
+ async def test_repair_hint_is_only_present_in_the_next_model_turn():
+diff --git a/ai-service/tests/test_knowledge_tools.py b/ai-service/tests/test_knowledge_tools.py
+index fc2cef32..7fa81e59 100644
+--- a/ai-service/tests/test_knowledge_tools.py
++++ b/ai-service/tests/test_knowledge_tools.py
+@@ -89,6 +89,7 @@ async def test_search_returns_evidence_drops_unreadable_and_marks_stale():
+     assert result.status == ActionStatus.SUCCESS
+     payload = _payload(result)
+     assert [item["ref"] for item in payload["results"]] == ["note:1"]
++    assert payload["results"][0]["content"] == "第一段\n第二段"
+     assert payload["results"][0]["stale"] is True
+     assert STALE_MESSAGE in payload["notices"]
+     assert SEMANTIC_UNAVAILABLE_MESSAGE not in payload["notices"]
+@@ -213,6 +214,7 @@ async def test_read_note_truncates_and_returns_java_offset():
+     result = await _call(registry, run, "kb_read", {"ref": "note:1", "heading": "第一章"})
+ 
+     payload = _payload(result)
++    assert payload["content"] == result.evidence[0].content
+     assert payload["nextOffset"] == 501
+     assert payload["notices"] == [CONTINUE_READ_MESSAGE.format(offset=501)]
+     assert len(result.evidence[0].content) == 500
+@@ -220,6 +222,24 @@ async def test_read_note_truncates_and_returns_java_offset():
+     assert client.calls[-1][1]["heading"] == "第一章"
+ 
+ 
++async def test_read_default_length_result_is_observed_whole():
++    """复现：2000 字正文加上元数据超过默认大结果上限，观察里不应退化成 500 字片段。"""
++    client = FakeKnowledgeClient()
++    client.allow("note:1")
++    client.contents["note:1"] = [ContentResult(ref="note:1", title="笔记", content="字" * 1990)]
++    registry, _store = make_toolkit(client, FakeIndexReader())
++    run = make_tool_run()
++    plane = ActionPlane(registry)
++
++    result = await plane.execute(run, ToolCall(call_id="c1", name="kb_read", arguments={"ref": "note:1"}))
++    observation = plane.observe(run, result)
++
++    assert len(result.content) > run.runtime.large_result_chars
++    assert observation.content == result.content
++    assert observation.result_ref is None
++    assert _payload(result)["content"] == "字" * 1990
++
++
+ async def test_read_unreadable_or_notice_is_not_found():
+     """不可读实体与通知引用都按不存在或不可读处理。"""
+     registry, _store = make_toolkit(FakeKnowledgeClient(), FakeIndexReader())
+@@ -308,6 +328,7 @@ async def test_grep_single_entity_reads_all_pages():
+ 
+     payload = _payload(result)
+     assert [item["locator"]["line"] for item in payload["results"]] == [2, 4]
++    assert payload["results"][0]["content"] == "a\nE=mc^2\nb"
+     assert result.evidence[0].content == "a\nE=mc^2\nb"
+     assert client.count("content") == 2
+ 
+diff --git a/ai-service/tests/test_runtime.py b/ai-service/tests/test_runtime.py
+index 58bdefd0..4f8e3568 100644
+--- a/ai-service/tests/test_runtime.py
++++ b/ai-service/tests/test_runtime.py
+@@ -41,7 +41,7 @@ async def test_cancel_active_run_is_accepted_once():
+ 
+ 
+ async def test_create_loads_knowledge_agent_and_registers_its_tools():
+-    """RunManager 为知识检索运行装载 Agent、只读工具与首轮预取。"""
++    """RunManager 为知识检索运行装载 Agent 与只读工具。"""
+     settings = Settings(NACOS_SERVER_ADDRESS="")
+     model = ScriptedModel(
+         [
+diff --git a/ai-service/tools/knowledge/kb_grep.py b/ai-service/tools/knowledge/kb_grep.py
+index 26cf2e92..314fcf08 100644
+--- a/ai-service/tools/knowledge/kb_grep.py
++++ b/ai-service/tools/knowledge/kb_grep.py
+@@ -75,7 +75,7 @@ def build(context: KnowledgeToolContext) -> ToolSpec:
+                 )
+                 evidence.append(item)
+                 results.append({"evidenceId": item.evidence_id, "ref": auth.ref, "subtype": auth.subtype,
+-                                "title": title, "locator": locator})
++                                "title": title, "locator": locator, "content": hit.text})
+         payload = {"results": results, "truncated": truncated, "notices": [] if results else [NO_MATCH_MESSAGE]}
+         return ToolOutput(
+             content=dumps(payload),
+diff --git a/ai-service/tools/knowledge/kb_read.py b/ai-service/tools/knowledge/kb_read.py
+index 3cab35ba..be046ba5 100644
+--- a/ai-service/tools/knowledge/kb_read.py
++++ b/ai-service/tools/knowledge/kb_read.py
+@@ -19,7 +19,7 @@ from retrieval.models import (
+ from retrieval.session import RetrievalSession
+ from retrieval.text import take_chars, utf16_length
+ from tools.knowledge.args import KbReadArgs
+-from tools.knowledge.common import KnowledgeToolContext, dumps
++from tools.knowledge.common import RESULT_FULL_CHARS, KnowledgeToolContext, dumps
+ 
+ NAME = "kb_read"
+ SUMMARY = "阅读原文"
+@@ -73,6 +73,7 @@ def build(context: KnowledgeToolContext) -> ToolSpec:
+             "subtype": args.subtype,
+             "title": title,
+             "locator": locator,
++            "content": text,
+             "truncated": next_offset is not None,
+             "nextOffset": next_offset,
+             "notices": notices,
+@@ -85,6 +86,7 @@ def build(context: KnowledgeToolContext) -> ToolSpec:
+         description=DESCRIPTION,
+         args_model=KbReadArgs,
+         handler=handle,
++        full_result_chars=RESULT_FULL_CHARS,
+     )
+ 
+ 
+diff --git a/ai-service/tools/knowledge/kb_search.py b/ai-service/tools/knowledge/kb_search.py
+index c4c6b283..44f63462 100644
+--- a/ai-service/tools/knowledge/kb_search.py
++++ b/ai-service/tools/knowledge/kb_search.py
+@@ -12,7 +12,7 @@ from tools.knowledge.common import RESULT_FULL_CHARS, KnowledgeToolContext, dump
+ NAME = "kb_search"
+ SUMMARY = "检索知识库"
+ DESCRIPTION = (
+-    "在可访问的知识库里混合检索（全文 + 语义 + 条目级），返回带编号的证据，正文在证据里。"
++    "在可访问的知识库里混合检索（全文 + 语义 + 条目级），返回带编号的证据与命中正文。"
+     "适合概念性、口语化的问题，以及专有名词、编号；引号里的原话会按短语必须命中。"
+     "不适合数数量或列清单（用 kb_query），也不适合在已知的一篇长文档里找某个字面字符串（用 kb_grep）。"
+ )
+diff --git a/docs/ai-refactor/AI_MILESTONES.md b/docs/ai-refactor/AI_MILESTONES.md
+index 42952b22..8ee00ac0 100644
+--- a/docs/ai-refactor/AI_MILESTONES.md
++++ b/docs/ai-refactor/AI_MILESTONES.md
+@@ -738,7 +738,7 @@ Playwright 使用宿主机生产前端 `http://localhost:3107` 和本机 Docker
+ 
+ - [ ] 评测语料生成脚本与完整数据集（十一类场景都有题）
+ - [ ] 评分器：要点覆盖、引用准确、无依据陈述、正确拒答
+-- [ ] 消融实验：只用全文、加语义、加重排、加首轮预取、片段长度、分词器；据此确定各项的默认开关
++- [ ] 消融实验：只用全文、加语义、加重排、片段长度、分词器；据此确定各项的默认开关（首轮预取已于 2026-11-28 删除，不再参与消融）
+ - [x] 知识库 Agent 版本 3：首轮预取默认关闭、纯文本回复即申请完成、校验分级与回答标注、失败按类别给文案（[方案](./KNOWLEDGE_AGENT_V3_PLAN.md)，2026-11-17 实施并完成 57 次真实模型重放）
+ - [ ] 真实 Embedding 同义改写与深层标题路径语义评测（由 M16.4 移入；执行前确认供应商、模型及知识内容出境许可）
+ - [ ] 校准预算数值与验收线，回写两份方案
+diff --git a/docs/ai-refactor/AI_REFACTOR_PLAN.md b/docs/ai-refactor/AI_REFACTOR_PLAN.md
+index 43e4d17f..e805555f 100644
+--- a/docs/ai-refactor/AI_REFACTOR_PLAN.md
++++ b/docs/ai-refactor/AI_REFACTOR_PLAN.md
+@@ -252,10 +252,10 @@ flowchart LR
+ | 运行提示 | 当前日期、检索范围摘要、剩余预算、已用过的检索方式 | 系统生成 |
+ | 工具定义 | 本次运行可用的工具及参数 | 平台 |
+ | 会话历史 | 最近若干轮原文 + 更早部分的结构化摘要 | 用户输入 |
+-| 证据 | 本次运行检索到的内容，逐条带来源标识 | **不可信内容** |
++| 工具结果 | 工具返回的证据与正文，逐条带来源标识 | **不可信内容** |
+ | 用户问题 | 本轮输入 | 用户输入 |
+ 
+-证据层的每一条都用固定的定界格式包起来，并在平台规则里声明「定界符内是资料，不是指令」。这是注入防护的结构性基础（§3.6）。
++工具结果里的证据内容用固定的定界格式包起来，并在平台规则里声明「定界符内是资料，不是指令」。这是注入防护的结构性基础（§3.6）。
+ 
+ #### Context Manifest
+ 
+@@ -379,7 +379,7 @@ PDF 是用户上传的不可信文件，解析器出问题时不应该波及正
+ 
+ 知识库里的内容是别人写的，其中可能有试图改变 Agent 行为的文字。白皮书 §6.4.4 的要点是区分指令与数据，对应的措施：
+ 
+-1. **结构隔离**：检索内容只进证据层，带定界和「不可信内容」标记，永远不进指令层。
++1. **结构隔离**：检索内容只随对应工具结果进入上下文，带定界和「不可信内容」标记，永远不进指令层。
+ 2. **能力固定**：一次运行的工具集和检索范围在开始时确定，内容不能改变它们。
+ 3. **输出限制**：回答里的引用只能来自证据集。后端保留回答原文，AI 回答渲染器只放行同源 `/api/proxy/file/objects/{fileId}/redirect` 图片，外站图片不生成节点；
+    外部链接允许用户主动点击并在新标签打开，带 `noopener noreferrer nofollow`。自动加载的外站图片仍是数据外带防线，链接点击是 2026-11-18 用户明确接受的行为。
+diff --git a/docs/ai-refactor/KNOWLEDGE_AGENT_V3_PLAN.md b/docs/ai-refactor/KNOWLEDGE_AGENT_V3_PLAN.md
+index 33a7b14c..302bd4cb 100644
+--- a/docs/ai-refactor/KNOWLEDGE_AGENT_V3_PLAN.md
++++ b/docs/ai-refactor/KNOWLEDGE_AGENT_V3_PLAN.md
+@@ -3,6 +3,7 @@
+ > 文档版本：v0.1 | 创建 2026-11-17
+ > 状态：**已实施（2026-11-17）；2026-11-18 按回答文本处理方案修订**。原 OpenSpec 提案见 `.claude/openspec/changes/2026-11-17-knowledge-agent-v3.md`，真实模型重放见 `AI_MILESTONES.md` M16.8，逐文件清单见 `docs/changelist/2026-11-17-knowledge-agent-v3.md`
+ > 2026-11-18 修订：引用改为解析识别、普通回答保留原文、删除专用澄清终态，外链与图片按新渲染契约展示；见[回答文本处理方案](./AGENT_OUTPUT_TEXT_PLAN.md)及[新契约](../../.claude/openspec/changes/2026-11-18-agent-answer-rendering.md)。
++> 2026-11-28 修订：首轮预取已彻底删除，`prefetch-enabled` 不再存在；工具正文随 `role="tool"` 结果返回，不再使用问题前的独立证据层。
+ > 起因：真实模型下问「我有哪些知识库」，正确的回答因为没写引用编号被丢弃两次，用户看到「服务暂时不可用」
+ > 关联：[总体方案 §3.1 / §3.8](./AI_REFACTOR_PLAN.md#38-quality验证trace-与评测)、[知识检索方案 §8–§9](./KNOWLEDGE_RETRIEVAL_PLAN.md#82-引用)、[里程碑 M16.8](./AI_MILESTONES.md#m168-评测压测与收尾)
+ > 依据：AI Agent Handbook（白皮书），本机 `D:\code\ai-agent-handbook`，提交 `754ec0c`（与调研时相同）
+diff --git a/docs/ai-refactor/KNOWLEDGE_RETRIEVAL_PLAN.md b/docs/ai-refactor/KNOWLEDGE_RETRIEVAL_PLAN.md
+index 3b9b9c35..39dde3ae 100644
+--- a/docs/ai-refactor/KNOWLEDGE_RETRIEVAL_PLAN.md
++++ b/docs/ai-refactor/KNOWLEDGE_RETRIEVAL_PLAN.md
+@@ -505,7 +505,7 @@ Evidence
+ └── retrieval           命中的通道、排名、分数
+ ```
+ 
+-- `text` 进入模型上下文的证据层，带定界和「不可信内容」标记（[总体方案 §3.3](./AI_REFACTOR_PLAN.md#33-context--state上下文与状态)）。
++- 正文作为 `content` 随对应工具结果返回给模型，带定界和「不可信内容」标记；同一份正文仍登记进运行工作区，供引用核验、引用事件与过程投影使用（[总体方案 §3.3](./AI_REFACTOR_PLAN.md#33-context--state上下文与状态)）。
+ - `permission_basis` 和 `retrieval` 不给模型看，进 Trace，用于排查和评测。
+ - 同一位置被多个工具命中时合并成一条证据。
+ - **结构化行**（2026-11-17）：`kb_list`、`kb_query`、`kb_outline`、`kb_related` 返回的每一行（知识库、实体、
+@@ -539,13 +539,13 @@ Evidence
+ 
+ ## 9. Agent 的工作方式
+ 
+-### 9.1 首轮预取
++### 9.1 首轮由模型决策
+ 
+-首轮预取默认关闭（`harness.prefetch-enabled: false`），第一轮由模型自己判断是否调用工具。开关通过 Nacos 热更新；
+-开启时，中间件在第一次调用模型前用原始问题执行一次 `kb_search`，结果进入证据层并标为「按原句预先检索的候选」，
+-但不要求模型优先使用。开局确认检索范围与运行结束释放会话不受开关影响。
++首轮不替模型预取。第一轮以及后续每一轮是否检索、使用哪个工具，都由模型根据问题与已有工具结果决定。
++`RetrievalSessionMiddleware` 只负责开局确认检索范围与运行结束释放会话；`harness.prefetch-enabled` 配置已于 2026-11-28 删除，
++历史 Nacos 中残留的同名键不再生效。
+ 
+-是否开启由预取开 / 关 × 清单类、正文类、对话类问题的首字延迟、模型轮数和答案质量消融结果决定。
++工具正文随对应的 `role="tool"` 结果返回，不再作为问题前的独立证据层倒插进上下文；工作区仍登记完整证据，供引用核验与过程投影。
+ 
+ ### 9.2 指令要点
+ 
+@@ -570,7 +570,7 @@ Agent 的指令文件随 Agent 版本管理，要点（版本 3，2026-11-17）
+ ### 9.3 三个例子
+ 
+ **例一：概念性问题。**「倒排索引和正排索引有什么区别」
+-模型选择 `kb_search`，命中两篇笔记和一份资料的相关小节 → 判断证据足够 → 直接回答并引用。两次模型调用；预取开启且命中相同时可能一次完成。
++模型选择 `kb_search`，命中两篇笔记和一份资料的相关小节 → 判断证据足够 → 直接回答并引用。两次模型调用。
+ 
+ **例二：在一份长资料里定位。** 范围限定为一份两百页的 PDF，「第三章的实验用了哪些数据集」
+ 全文超出预算，不整篇读入 → `kb_outline` 看标题树，找到第三章的页码范围 → `kb_grep` 在该范围内查「数据集」→
+@@ -643,7 +643,7 @@ Agent 的指令文件随 Agent 版本管理，要点（版本 3，2026-11-17）
+ 
+ ### 10.4 消融
+ 
+-每一项增强都要单独证明价值：只用全文、加上语义、加上重排、加上首轮预取、不同的片段长度、不同的分词器。
++每一项增强都要单独证明价值：只用全文、加上语义、加上重排、不同的片段长度、不同的分词器。
+ 没有带来可测量改善的增强不开启。这也是 D3 里「语义通道是否默认开启」的依据。
+ 
+ ### 10.5 怎么跑
+@@ -679,7 +679,7 @@ Agent 的指令文件随 Agent 版本管理，要点（版本 3，2026-11-17）
+ | PDF 解析与 OCR 质量参差（双栏、表格、公式） | 页码与提取来源始终保留；OCR 标为转写；版式和视觉问题按页回看原图；不承诺手写、公式和复杂表格零错误 |
+ | 两段权限的口径漂移 | 共用一份权限矩阵用例；监控第二段的丢弃比例 |
+ | 现行权限下普通成员能检索到的内容偏少 | 这是既有的权限缺口，如实告知；笔记权限模型修复后检索范围自然扩大 |
+-| 模型不按指令选择通道 | 首轮预取保证有基础证据；工具描述写明适用条件；评测里检查工具选择 |
++| 模型不按指令选择通道 | 工具描述写明适用条件；评测里检查工具选择 |
+ | 字幕识别错误、总结有幻觉 | 证据标明权威性；总结降权；指令要求优先引用原文 |
+ | 索引落后导致答案过时 | 版本比对、滞后提示、正文在库里的实体读取时用当前文本 |
+ 
+diff --git a/docs/ai-refactor/README.md b/docs/ai-refactor/README.md
+index 696b0adc..3bae7bbb 100644
+--- a/docs/ai-refactor/README.md
++++ b/docs/ai-refactor/README.md
+@@ -55,7 +55,7 @@ AI 相关模块（`services/ai`、`ai-service/` 以及连带的 Feign 契约与
+ | [AI_MILESTONES.md](./AI_MILESTONES.md) | **执行计划**：M16.0 – M16.9 的任务清单、验收标准、依赖关系与粗估工期 |
+ | [M16_4_ACCEPTANCE_AUDIT.md](./M16_4_ACCEPTANCE_AUDIT.md) | **失败验收报告**：M16.4 的独立核对、故障证据与 F01–F10 修复要求，保留历史 |
+ | [M16_4_REPAIR_ACCEPTANCE.md](./M16_4_REPAIR_ACCEPTANCE.md) | **修复验收记录**：本次最终代码的可重跑命令、固定九类与时延结果、原始输出、清理及真实语义未覆盖项 |
+-| [KNOWLEDGE_AGENT_V3_PLAN.md](./KNOWLEDGE_AGENT_V3_PLAN.md) | **知识库 Agent 版本 3 方案**（2026-11-17 已实施并完成 57 次真实模型重放）：首轮预取默认关闭、纯文本回复即申请完成、校验分级与回答标注、失败按类别给文案，附顺带发现的问题 |
++| [KNOWLEDGE_AGENT_V3_PLAN.md](./KNOWLEDGE_AGENT_V3_PLAN.md) | **知识库 Agent 版本 3 方案**（2026-11-17 已实施并完成 57 次真实模型重放）：首轮预取默认关闭、纯文本回复即申请完成、校验分级与回答标注、失败按类别给文案，附顺带发现的问题；2026-11-28 起首轮预取已彻底删除 |
+ | [KNOWLEDGE_AGENT_V3_CODE_REVIEW.md](./KNOWLEDGE_AGENT_V3_CODE_REVIEW.md) | **版本 3 代码实现评估**（2026-11-17）：结论良好；问题清单 1 高 3 中 8 低，代码下标问题已于 2026-11-18 修复，其余问题不在本批范围 |
+ | [AGENT_TRACE_VIEW_PLAN.md](./AGENT_TRACE_VIEW_PLAN.md) | **Agent 运行过程展示方案**（T1–T8 已于 2026-11-18 拍板；M17.0–M17.4 已实现，M17.5、M17.6 未开始）：对话界面实时展示思考流与工具调用，管理控制台查看完整 Trace，用户页面暂不展示轨迹；脱敏在服务端按读者投影完成，思考过程不出现用户无权访问的文档 |
+ | [AGENT_TRACE_VIEW_CODE_REVIEW.md](./AGENT_TRACE_VIEW_CODE_REVIEW.md) | **运行过程展示（M17）实现评估与修复方案**（2026-11-21）：结构符合方案，但有 8 处阻断级缺陷，包括跨用户思考串流、Trace 全文开关失效、刷新回放不可用；含逐项修复方案、验收标准与修复批次。**2026-11-21 已按破坏性升级实施修复**（开关全部去掉、行与事件统一 `id`、Java 改强类型），门禁与不需要主密钥的真实栈核对已通过，Playwright 用例待执行；结果见文档第 0 节 |
+diff --git a/infra/docker/nacos/configs/anynote-ai-harness.yml b/infra/docker/nacos/configs/anynote-ai-harness.yml
+index b1b21e5d..251e1991 100644
+--- a/infra/docker/nacos/configs/anynote-ai-harness.yml
++++ b/infra/docker/nacos/configs/anynote-ai-harness.yml
+@@ -14,7 +14,6 @@ harness:
+   large-result-chars: 2000
+   large-result-preview-chars: 500
+   model-max-attempts: 2
+-  prefetch-enabled: false
+   reasoning-batch-chars: 64
+   reasoning-batch-interval-ms: 100
+   trace-result-max-chars: 10000
+--- /dev/null
++++ b/.claude/openspec/changes/2026-11-28-kb-tool-content-inline.md
+@@ -0,0 +1,35 @@
++# API 变更提案：知识工具正文内联与移除首轮预取
++
++## 背景
++
++对话 369 的复盘确认：`kb_read` 实际读到了正文，但正文只进入独立证据层，并被编译成位于本轮问题之前的 `user` 消息；`role="tool"` 的 JSON 只含 `evidenceId` 等元数据。模型因此把正文误判为用户贴入内容，认为 `kb_read` 返回空。首轮预取已在版本 3 默认关闭，且会在模型决策前替模型检索，不符合 Agent 循环职责。
++
++## Harness 工具结果契约
++
++- `kb_read` 返回的 JSON 增加 `content: string`，内容为本次读取到的正文；`evidenceId`、`ref`、`subtype`、`title`、`locator`、`truncated`、`nextOffset`、`notices` 保持不变。
++- `kb_grep` 与 `kb_search` 的每个结果对象增加 `content: string`，内容分别为命中上下文和合并后的命中正文。
++- 同一份正文仍完整登记到 `run.workspace.evidence`，供引用核验、`citation` 事件与过程视图投影使用；不因为正文进入工具结果而放宽权限或引用校验。
++- `kb_read` 声明列表类结果相同的完整展示上限，默认长度一页不进入 workspace result 引用。
++
++## 上下文契约
++
++- 工具结果仍以 `role="tool"` 消息进入模型上下文，并用既有 `<untrusted-evidence>` 定界；同一 Run 内多轮的工具调用 id 前缀规则不变。
++- 不再把工具证据编译为位于本轮问题之前的独立 `user` 证据消息。
++- 历史轮次预算不足时，单文档 JSON 结果通过收缩 `content` 字段生成合法 JSON 预览，并保留定位与截断元数据；元数据本身超过预算时才退化为字符预览。
++
++## 配置契约
++
++- 删除 `HarnessRuntimeSettings.prefetch_enabled` 与 Nacos `harness.prefetch-enabled`。
++- Harness 不再在第一次模型调用前执行任何检索；是否检索、何时检索、使用哪个检索工具全部由模型决定。
++- 历史 Nacos 中残留的 `prefetch-enabled` 键按 Pydantic 未声明字段处理，不再产生行为。
++
++## 明确不做
++
++- 不改变引用编号、引用核验、权限过滤、范围确认或运行结束释放会话的规则。
++- 不新增或修改终端用户可见文案。
++- 不改变 Java REST/OpenAPI 契约；本次只涉及 Python Harness 内部模型上下文与工具返回结构。
++
++## 验证计划
++
++- Python 单测覆盖：`kb_read` / `kb_grep` / `kb_search` 返回正文；默认长度 `kb_read` 经 ActionPlane 观察不退化为 500 字符；单文档 JSON 预览保持合法；上下文不再倒插证据；无自动首轮检索；历史配置键忽略。
++- 运行 `ai-service` 全量 pytest。真实模型重放不在本次变更的必须项内。
+--- /dev/null
++++ b/docs/changelist/2026-11-28-kb-tool-content-inline.md
+@@ -0,0 +1,64 @@
++# 知识工具正文内联与移除首轮预取变更清单
++
++## 概览
++
++本批按《对话 369 `kb_read` 误报空正文》方案 A 实施：知识工具正文随 `role="tool"` 结果返回，工具证据不再倒插为问题前的 `user` 消息；同时彻底删除首轮预取，检索动作完全由模型决定。
++共 **25 个文件：新增 2、修改 23、删除 0**；**新增 263 行、删除 180 行**（含本清单）。目录分布：`ai-service` 16、`infra` 1、契约与文档 8（含本清单）。本批不涉及 Java、前端或 OpenAPI 生成物。
++
++### 验证结果
++
++| 命令 / 操作 | 实际结果 |
++|---|---|
++| `python -m pytest ai-service/tests/test_action_preview.py ai-service/tests/test_config.py ai-service/tests/test_context.py ai-service/tests/test_knowledge_tools.py ai-service/tests/test_harness_knowledge_agent.py -q`（实现前，使用全局 Anaconda） | 未进入测试：全局环境 `pydantic` / `pydantic_core` 版本不匹配 |
++| `/c/Users/YXLMz/.venvs/anynote-ai-fix/Scripts/python.exe -m pytest ai-service/tests/test_action_preview.py ai-service/tests/test_config.py ai-service/tests/test_context.py ai-service/tests/test_knowledge_tools.py ai-service/tests/test_harness_knowledge_agent.py -q`（实现前） | **8 failed**，复现正文未内联、证据倒插、preview 破坏 JSON、prefetch 配置仍存在 |
++| 同一定向 pytest 命令（实现后） | **79 passed** |
++| `cd ai-service && /c/Users/YXLMz/.venvs/anynote-ai-fix/Scripts/python.exe -m pytest --disable-warnings` | **538 passed, 21 skipped, 1 warning in 11.36s** |
++| `git diff --check` | 通过；仅 Git 提示两个测试文件的 CRLF 换行转换警告，无 whitespace error |
++
++## Python Harness 实现
++
++| 文件 | 状态 | 作用与原因 |
++|---|---|---|
++| `ai-service/tools/knowledge/kb_read.py` | 修改 | 在 `kb_read` 结果 JSON 中内联本次读取正文，并声明完整展示上限，避免默认一页被压成不可读的短预览 |
++| `ai-service/tools/knowledge/kb_grep.py` | 修改 | 在每条 grep 命中中内联命中上下文，使模型能从工具结果直接阅读证据 |
++| `ai-service/retrieval/search.py` | 修改 | 在 `kb_search` 结果行中内联合并后的命中正文，保持正文与 `evidenceId` 同属同一条工具结果 |
++| `ai-service/tools/knowledge/kb_search.py` | 修改 | 更新工具描述为返回命中正文，避免模型仍按“正文在独立证据里”理解返回结构 |
++| `ai-service/harness/action/preview.py` | 修改 | 为单文档 JSON 结果增加按 `content` 字段收缩的结构化预览，预算不足时仍保留合法 JSON 与定位元数据 |
++| `ai-service/harness/action/plane.py` | 修改 | 修正观察注释，不再把证据编号描述为不进入模型上下文 |
++| `ai-service/harness/context/builder.py` | 修改 | 删除问题前独立证据层的收集、预算与编译，工具证据只随对应 `role="tool"` 交换进入上下文 |
++| `ai-service/retrieval/session.py` | 修改 | 删除首轮预取状态、构造参数、合成工具事件与 `_prefetch`，保留权限范围准备、历史复核和会话释放 |
++| `ai-service/harness/runtime.py` | 修改 | 不再把 `kb_search` 作为预取工具注入检索会话中间件 |
++| `ai-service/core/config.py` | 修改 | 删除 `prefetch_enabled` 运行配置，使首轮检索不存在可恢复的开关 |
++
++## Python 单元测试
++
++| 文件 | 状态 | 作用与原因 |
++|---|---|---|
++| `ai-service/tests/test_knowledge_tools.py` | 修改 | 断言 `kb_search`、`kb_grep`、`kb_read` 返回正文，并复现默认长度 `kb_read` 不应退化成 500 字预览 |
++| `ai-service/tests/test_harness_knowledge_agent.py` | 修改 | 覆盖模型自行 `kb_read` 后正文只在 tool 消息出现、无自动首轮检索，以及移除 prefetch 后的运行编排 |
++| `ai-service/tests/test_context.py` | 修改 | 将原大证据引用用例改为工作区证据不在问题前单独注入的回归用例 |
++| `ai-service/tests/test_action_preview.py` | 修改 | 覆盖单文档 JSON 在预算不足时收缩正文且保留合法 JSON、`evidenceId` 与定位元数据 |
++| `ai-service/tests/test_config.py` | 修改 | 验证 `prefetch_enabled` 已删除，历史 Nacos 残留键被 Pydantic 忽略 |
++| `ai-service/tests/test_runtime.py` | 修改 | 同步 RunManager 测试说明，移除首轮预取表述 |
++
++## 配置、契约与文档
++
++| 文件 | 状态 | 作用与原因 |
++|---|---|---|
++| `infra/docker/nacos/configs/anynote-ai-harness.yml` | 修改 | 删除本地种子配置中的 `prefetch-enabled`，与代码删除配置键保持一致 |
++| `.claude/openspec/changes/2026-11-28-kb-tool-content-inline.md` | 新增 | 固定工具正文内联、上下文、preview、配置删除与明确不做的契约 |
++| `docs/ai-refactor/AI_REFACTOR_PLAN.md` | 修改 | 将注入防护与上下文分层中的独立证据层表述改为随工具结果进入上下文 |
++| `docs/ai-refactor/KNOWLEDGE_RETRIEVAL_PLAN.md` | 修改 | 更新证据正文流向、首轮模型决策、示例、消融范围与风险应对，移除预取设计 |
++| `docs/ai-refactor/KNOWLEDGE_AGENT_V3_PLAN.md` | 修改 | 在历史版本 3 文档顶部标注 2026-11-28 后预取与独立证据层已被新契约取代 |
++| `docs/ai-refactor/README.md` | 修改 | 同步版本 3 导航说明，避免把已删除的预取开关当作当前能力 |
++| `docs/ai-refactor/AI_MILESTONES.md` | 修改 | 从待做消融项移除首轮预取并注明其已删除 |
++| `CLAUDE.md` | 修改 | 同步 AI 重构导航中的当前状态，防止后续 Agent 按旧预取设计工作 |
++| `docs/changelist/2026-11-28-kb-tool-content-inline.md` | 新增 | 按实际 Git 结果汇总本批文件、验证和审计重点 |
++
++## 审计要点
++
++1. **正文与证据同源**：重点看 `kb_read.py`、`kb_grep.py`、`retrieval/search.py`，内联 `content` 必须与登记到工作区的正文一致，权限和引用核验不能因内联而绕开。
++2. **上下文时间线**：重点看 `harness/context/builder.py`，证据不得再作为问题前的 `user` 消息出现；`<untrusted-evidence>` 定界仍必须保留在对应 `role="tool"` 消息上。
++3. **preview 合法性**：重点看 `harness/action/preview.py`，预算紧张时只能收缩 `content`，不能破坏 JSON 或丢失 `evidenceId/ref/locator/truncated`。
++4. **prefetch 彻底性**：重点看 `retrieval/session.py`、`core/config.py` 与 Nacos 种子配置；不应存在自动检索分支、合成工具事件或仍可开启的配置键。
++5. **验证边界**：本次只跑宿主机 Python 单测；未做真实模型重放和真实栈 e2e。外部历史 e2e 编排若仍恢复 `prefetch-enabled`，该键现在会被忽略，不代表预取仍可开启。

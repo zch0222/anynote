@@ -1,8 +1,9 @@
-"""单次运行内的证据编号与按位置去重。
+"""单次运行内的证据编号与按位置、版本和正文快照去重。
 
 @author 称霸幼儿园
 """
 
+import hashlib
 import json
 from typing import Any
 
@@ -10,7 +11,7 @@ from harness.models import EvidenceItem
 
 
 class EvidenceRegistry:
-    """为同一运行分配 E1、E2… 编号，同一位置多次命中复用同一编号。
+    """为同一运行分配 E1、E2… 编号，同一位置、版本和正文快照复用编号。
 
     @author 称霸幼儿园
     """
@@ -59,7 +60,7 @@ class EvidenceRegistry:
         structured: bool = False,
         position_version: str | None = None,
     ) -> EvidenceItem:
-        """登记一条证据；位置已存在时返回已有证据，不覆盖其内容。
+        """登记一条证据；相同位置、版本和正文复用已有快照。
 
         :param item_key: 条目键
         :param entity_type: 实体类型
@@ -75,15 +76,15 @@ class EvidenceRegistry:
         :param retrieval: 命中通道、排名与分数
         :param selected_reason: 进入上下文的原因
         :param structured: 是否为清单、目录、关系结果里的一行
-        :param position_version: 需要参与位置去重的内容版本
+        :param position_version: 优先参与快照去重的显式位置版本
         :return: 证据条目
         """
         mooc_id = self._mooc_ids.get(item_key)
         if mooc_id is not None:
             locator = {**(locator or {}), "moocId": mooc_id}
-        key = self.position_key(item_key, locator)
-        if position_version is not None:
-            key += f"|version:{position_version}"
+        snapshot_version = position_version if position_version is not None else (content_version or None)
+        digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        key = f"{self.position_key(item_key, locator)}|version:{snapshot_version}|sha256:{digest}"
         existing_id = self._ids.get(key)
         if existing_id is not None:
             return self._items[existing_id]

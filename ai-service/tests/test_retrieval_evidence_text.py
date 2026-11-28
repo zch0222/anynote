@@ -9,25 +9,61 @@ from retrieval.search import expand_neighbors, locator_from_chunks
 from retrieval.text import extract_note_links, grep_lines, take_chars, utf16_length
 
 
-def _register(registry: EvidenceRegistry, item_key: str, locator: dict, text: str = "正文"):
+def _register(
+    registry: EvidenceRegistry,
+    item_key: str,
+    locator: dict,
+    text: str = "正文",
+    content_version: str = "v1",
+    position_version: str | None = None,
+):
     return registry.register(
         item_key=item_key, entity_type="note", text=text, title="标题", locator=locator, kb_id=1,
-        kb_name="库", authority="original", content_version="v1", stale=False, permission_basis="AUTHOR",
-        retrieval={"channels": {"lexical": 1}}, selected_reason="kb_search",
+        kb_name="库", authority="original", content_version=content_version, stale=False,
+        permission_basis="AUTHOR", retrieval={"channels": {"lexical": 1}}, selected_reason="kb_search",
+        position_version=position_version,
     )
 
 
-def test_registry_assigns_sequential_ids_and_merges_same_position():
-    """同一位置多次命中复用编号且不覆盖内容，不同位置递增编号。"""
+def test_registry_assigns_sequential_ids_and_merges_same_snapshot():
+    """同一快照复用编号，正文变化追加编号且不覆盖旧快照。"""
     registry = EvidenceRegistry()
-    first = _register(registry, "note:1", {"chunkStart": 0, "chunkEnd": 0})
-    again = _register(registry, "note:1", {"chunkEnd": 0, "chunkStart": 0}, text="另一段")
+    first = _register(registry, "note:1", {"chunkStart": 0, "chunkEnd": 0}, text="旧正文")
+    again = _register(registry, "note:1", {"chunkEnd": 0, "chunkStart": 0}, text="旧正文")
+    changed = _register(registry, "note:1", {"chunkStart": 0, "chunkEnd": 0}, text="新正文")
+    changed_again = _register(registry, "note:1", {"chunkEnd": 0, "chunkStart": 0}, text="新正文")
     other = _register(registry, "note:1", {"chunkStart": 1, "chunkEnd": 1})
     assert first.evidence_id == "E1"
-    assert again.evidence_id == "E1"
-    assert again.content == "正文"
-    assert other.evidence_id == "E2"
-    assert len(registry) == 2
+    assert again is first
+    assert changed.evidence_id == "E2"
+    assert changed_again is changed
+    assert first.content == "旧正文"
+    assert changed.content == "新正文"
+    assert other.evidence_id == "E3"
+    assert len(registry) == 3
+
+
+def test_registry_separates_content_versions_even_when_text_is_unchanged():
+    """版本变化分配新编号，相同版本与正文继续复用。"""
+    registry = EvidenceRegistry()
+    first = _register(registry, "note:1", {}, text="正文", content_version="v1")
+    changed = _register(registry, "note:1", {}, text="正文", content_version="v2")
+    again = _register(registry, "note:1", {}, text="正文", content_version="v2")
+    assert first.evidence_id == "E1"
+    assert changed.evidence_id == "E2"
+    assert again is changed
+    assert first.version == "v1"
+    assert changed.version == "v2"
+
+
+def test_registry_prefers_explicit_position_version():
+    """显式位置版本优先于内容版本，避免重复拼接版本。"""
+    registry = EvidenceRegistry()
+    first = _register(registry, "note:1", {}, content_version="v1", position_version="snapshot-a")
+    same = _register(registry, "note:1", {}, content_version="v2", position_version="snapshot-a")
+    changed = _register(registry, "note:1", {}, content_version="v2", position_version="snapshot-b")
+    assert same is first
+    assert changed.evidence_id == "E2"
 
 
 def test_registry_keeps_trace_only_fields_on_evidence():

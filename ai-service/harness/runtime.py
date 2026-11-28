@@ -77,7 +77,7 @@ class RunManager:
                 ),
             )
             self._middlewares.append(
-                RetrievalSessionMiddleware(self._retrieval_store, self._registry.get("kb_search"))
+                RetrievalSessionMiddleware(self._retrieval_store)
             )
         self._harness = Harness(model, registry=self._registry, middlewares=self._middlewares)
         self._sessions: dict[str, RunSession] = {}

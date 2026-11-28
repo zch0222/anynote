@@ -41,7 +41,7 @@ async def test_cancel_active_run_is_accepted_once():
 
 
 async def test_create_loads_knowledge_agent_and_registers_its_tools():
-    """RunManager 为知识检索运行装载 Agent、只读工具与首轮预取。"""
+    """RunManager 为知识检索运行装载 Agent 与只读工具。"""
     settings = Settings(NACOS_SERVER_ADDRESS="")
     model = ScriptedModel(
         [

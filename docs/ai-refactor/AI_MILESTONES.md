@@ -738,7 +738,7 @@ Playwright 使用宿主机生产前端 `http://localhost:3107` 和本机 Docker 
 
 - [ ] 评测语料生成脚本与完整数据集（十一类场景都有题）
 - [ ] 评分器：要点覆盖、引用准确、无依据陈述、正确拒答
-- [ ] 消融实验：只用全文、加语义、加重排、加首轮预取、片段长度、分词器；据此确定各项的默认开关
+- [ ] 消融实验：只用全文、加语义、加重排、片段长度、分词器；据此确定各项的默认开关（首轮预取已于 2026-11-28 删除，不再参与消融）
 - [x] 知识库 Agent 版本 3：首轮预取默认关闭、纯文本回复即申请完成、校验分级与回答标注、失败按类别给文案（[方案](./KNOWLEDGE_AGENT_V3_PLAN.md)，2026-11-17 实施并完成 57 次真实模型重放）
 - [ ] 真实 Embedding 同义改写与深层标题路径语义评测（由 M16.4 移入；执行前确认供应商、模型及知识内容出境许可）
 - [ ] 校准预算数值与验收线，回写两份方案
@@ -976,6 +976,37 @@ Python 全量多轮在 455 passed、20 skipped 与 1 failed、454 passed 之间�
 执行说明与结果见 [AGENT_TRACE_VIEW_E2E.md](./AGENT_TRACE_VIEW_E2E.md)，变更清单见 [docs/changelist/2026-11-21-agent-trace-view-e2e.md](../changelist/2026-11-21-agent-trace-view-e2e.md)。
 
 **未完成**：评估文档 8.4（真实推理模型并发、断流、体量、逐模型核对）仍属 M17.6；管理控制台前端（M17.5）未开始。
+
+### 知识工具正文内联审查问题修复（2026-11-28）
+
+按[审查修复方案](./fix/KB_TOOL_CONTENT_INLINE_REPAIR_PLAN.md)和[更新后的契约](../../.claude/openspec/changes/2026-11-28-kb-tool-content-inline.md)
+修复审查确认的 F1–F6；逐文件清单见 [changelist](../changelist/2026-11-28-kb-tool-content-inline-review-fixes.md)。范围只含 Python Harness、知识工具、测试与文档。
+
+**实现结果**：
+
+- 证据注册按规范化位置、显式/内容版本和正文 SHA-256 去重；正文或版本变化追加新编号，旧快照不变，三个正文工具统一返回登记后的 `EvidenceItem.content`
+- 结构化预览统一接收 `measure`；单文档保留源分页并增加独立 `contentTruncated/contentNextOffset`，支持严格字段校验、空前缀和重复预览；doc 与非 doc ref 分别按 Python 字符和 UTF-16 计算展示续读点
+- 正文对象列表先保留全部可保留条目的定位，再按统一水位公平收缩；只有元数据骨架超预算时才省略尾部并累计既有 `omitted`，其他列表仍走完整条目前缀
+- ContextBuilder 删除外层字符二分，以转义、包装和完整结果引用后的最终表示评价 token；历史与工具双向回收实际未用额度，极端预算下从最早省略完整 assistant/tool 交换
+- 唯一不可信内容包装出口转义伪造定界符，最终 tool 消息、Manifest 和 Trace 使用同一文本，工作区及引用核验仍保存原文
+- 按拍板结果，双侧饱和用例验证层预算守恒和既有 `BudgetMiddleware` 拒绝，不新增消息信封预算算法；既有 `kb_query` 结构用例窗口调为 26000，首轮仍收缩、第二轮仍回收，其结构断言不变
+
+**测试先行与修复后记录**：
+
+| 阶段 | 修复前实际结果 | 修复后实际结果 |
+|---|---|---|
+| 开工基线 | 相关既有 105 条通过 | — |
+| F4 快照与三个工具重读 | 6 条定向：5 failed、1 passed（显式版本保护） | 证据、`kb_view_doc` 与重读定向 28 条通过 |
+| F1/F5 预览与长命中 | `test_action_preview.py`：14 failed、6 passed | 预览及长 search/grep 定向 24 条通过 |
+| F2/F3/F6 ContextBuilder | 16 条：9 failed、7 passed | ContextBuilder 与预览定向 36 条通过 |
+| 工具 DESCRIPTION 与 offset schema | 1 failed | `test_knowledge_tools.py` 44 条通过 |
+| 修复方案定向测试集 | 见上述红色复现 | **145 passed** |
+| 第一次全量 pytest | — | 576 passed、21 skipped、1 failed；失败为未修改的 `test_models.py::test_first_idle_and_total_timeouts[TOTAL]`，5ms 下 TOTAL/STREAM_IDLE 竞态 |
+| 既有超时用例单独重复 | — | 第 4 次再次失败，3 次通过、1 次失败；未修改无关代码 |
+| 第二次全量 pytest | — | **578 passed、21 skipped、1 warning in 16.13s** |
+
+`git diff --check` 通过，仅有两个既有测试文件的 CRLF 转换提示。脚本化 Harness 已覆盖八次长读取、动态 `contentNextOffset` 续读并保留原范围、同 Run 更新重读、引用核验、无独立证据 `user` 消息和无首轮预取。
+**未执行真实模型重放，未执行真实 Docker 栈 e2e**；脚本化结果不替代这两项验证。
 
 ---
 

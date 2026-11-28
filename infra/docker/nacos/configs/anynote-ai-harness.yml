@@ -14,7 +14,6 @@ harness:
   large-result-chars: 2000
   large-result-preview-chars: 500
   model-max-attempts: 2
-  prefetch-enabled: false
   reasoning-batch-chars: 64
   reasoning-batch-interval-ms: 100
   trace-result-max-chars: 10000
