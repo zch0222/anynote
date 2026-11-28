@@ -743,15 +743,16 @@ Playwright 使用宿主机生产前端 `http://localhost:3107` 和本机 Docker 
 
 **任务**
 
-A. 评测语料、数据集与评分器：
+A. 评测语料、数据集与评分器（**2026-11-29 已完成**，清单见 [changelist](../changelist/2026-11-29-m16-8-eval-corpus-scorer.md)）：
 
-- [ ] 扩展固定评测语料生成脚本与完整数据集：在原十一类检索场景（[知识检索方案 §10.2](./KNOWLEDGE_RETRIEVAL_PLAN.md#102-数据集字段)）基础上，补齐：
+- [x] 扩展固定评测语料生成脚本与完整数据集：在原十一类检索场景（[知识检索方案 §10.2](./KNOWLEDGE_RETRIEVAL_PLAN.md#102-数据集字段)）基础上，补齐：
   - 非知识库问题（问候、能力、通用知识直接回答并标 `NOT_FROM_KNOWLEDGE`）
   - 含代码下标、公式、外链、普通回答澄清及多轮历史 `[1]` 防串用场景
   - 扫描版 / 图文混合 PDF 的 OCR 检索、`kb_view_doc` 视觉精读与资料概括题
   - 正文内联后的长文读取、`contentTruncated`/`contentNextOffset` 续读（保留原范围参数）与长 `kb_grep` 命中
   - 线上对话 369 复现与能力边界诚实说明（如笔记内嵌截图无法直接看图，不得误报正文为空或编造）
-- [ ] 补齐通用评分器与指标统计：要点覆盖、引用准确、**按 `answerNotices`（`UNSOURCED` / `NOT_FROM_KNOWLEDGE` / `CITATIONS_REMOVED`）分组的无依据陈述率**、正确拒答率、工具选择与 `NO_PROGRESS` 率、续读成功率，以及 `trace.verify` 引用排除候选与外链/外图告警统计
+- [x] 补齐通用评分器与指标统计：要点覆盖、引用准确、**按 `answerNotices`（`UNSOURCED` / `NOT_FROM_KNOWLEDGE` / `CITATIONS_REMOVED`）分组的无依据陈述率**、正确拒答率、工具选择与 `NO_PROGRESS` 率、续读成功率，以及 `trace.verify` 引用排除候选与外链/外图告警统计
+  - 交付：`ai-service/evals/corpus_v2.json`、`pdf_fixtures.py`、`datasets/retrieval_v2.jsonl`（32 题）、`datasets/agent_v1.jsonl`（37 题，覆盖 16 类场景，同义改写标 `semantic_required: true`）、双模式 `scorer.py`（确定性规则 + 可选 `LLMJudgeScorer`）与 `run_agent_eval.py`（离线语料替身 + 真实栈）；保留 `v1` 语料/数据集及 `metrics.py` 既有函数向后兼容。宿主机 `.venv-test` evals 定向 **45/45 passed**（含真实 RapidOCR 解析与脚本化端到端 Harness）；未在真实 Docker 栈种数或调用付费模型（归 M16.8 B）。
 
 B. 真实模型评测、消融与遗留回归收口：
 
