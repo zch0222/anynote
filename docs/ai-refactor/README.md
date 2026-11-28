@@ -55,7 +55,7 @@ AI 相关模块（`services/ai`、`ai-service/` 以及连带的 Feign 契约与�
 | [AI_MILESTONES.md](./AI_MILESTONES.md) | **执行计划**：M16.0 – M16.9 的任务清单、验收标准、依赖关系与粗估工期 |
 | [M16_4_ACCEPTANCE_AUDIT.md](./M16_4_ACCEPTANCE_AUDIT.md) | **失败验收报告**：M16.4 的独立核对、故障证据与 F01–F10 修复要求，保留历史 |
 | [M16_4_REPAIR_ACCEPTANCE.md](./M16_4_REPAIR_ACCEPTANCE.md) | **修复验收记录**：本次最终代码的可重跑命令、固定九类与时延结果、原始输出、清理及真实语义未覆盖项 |
-| [KNOWLEDGE_AGENT_V3_PLAN.md](./KNOWLEDGE_AGENT_V3_PLAN.md) | **知识库 Agent 版本 3 方案**（2026-11-17 已实施并完成 57 次真实模型重放）：首轮预取默认关闭、纯文本回复即申请完成、校验分级与回答标注、失败按类别给文案，附顺带发现的问题 |
+| [KNOWLEDGE_AGENT_V3_PLAN.md](./KNOWLEDGE_AGENT_V3_PLAN.md) | **知识库 Agent 版本 3 方案**（2026-11-17 已实施并完成 57 次真实模型重放）：首轮预取默认关闭、纯文本回复即申请完成、校验分级与回答标注、失败按类别给文案，附顺带发现的问题；2026-11-28 起首轮预取已彻底删除 |
 | [KNOWLEDGE_AGENT_V3_CODE_REVIEW.md](./KNOWLEDGE_AGENT_V3_CODE_REVIEW.md) | **版本 3 代码实现评估**（2026-11-17）：结论良好；问题清单 1 高 3 中 8 低，代码下标问题已于 2026-11-18 修复，其余问题不在本批范围 |
 | [AGENT_TRACE_VIEW_PLAN.md](./AGENT_TRACE_VIEW_PLAN.md) | **Agent 运行过程展示方案**（T1–T8 已于 2026-11-18 拍板；M17.0–M17.4 已实现，M17.5、M17.6 未开始）：对话界面实时展示思考流与工具调用，管理控制台查看完整 Trace，用户页面暂不展示轨迹；脱敏在服务端按读者投影完成，思考过程不出现用户无权访问的文档 |
 | [AGENT_TRACE_VIEW_CODE_REVIEW.md](./AGENT_TRACE_VIEW_CODE_REVIEW.md) | **运行过程展示（M17）实现评估与修复方案**（2026-11-21）：结构符合方案，但有 8 处阻断级缺陷，包括跨用户思考串流、Trace 全文开关失效、刷新回放不可用；含逐项修复方案、验收标准与修复批次。**2026-11-21 已按破坏性升级实施修复**（开关全部去掉、行与事件统一 `id`、Java 改强类型），门禁与不需要主密钥的真实栈核对已通过，Playwright 用例待执行；结果见文档第 0 节 |

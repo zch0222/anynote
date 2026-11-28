@@ -1,0 +1,134 @@
+{
+  "scope": "worktree",
+  "base": "774cdee68e85891e77ca6a7bf1ce13d355c18732",
+  "target_anchor": "774cdee68e85891e77ca6a7bf1ce13d355c18732",
+  "captured_at": "2026-11-28T05:08:14.232602+00:00",
+  "patch_sha256": "f74ef2e32672b88869f9c6f132bd5de3f471d294f83f8f36d9b4135627140554",
+  "files": [
+    {
+      "path": "CLAUDE.md",
+      "status": "modified",
+      "sha256": "241fc2ec3d56a11a26f02d1f11d10daceb47caaa2973bcc19a15a29f98300af3"
+    },
+    {
+      "path": "ai-service/core/config.py",
+      "status": "modified",
+      "sha256": "d305631d53ea74621a2583bb2eedb1a194cb795b63f9b71771eaed034124f147"
+    },
+    {
+      "path": "ai-service/harness/action/plane.py",
+      "status": "modified",
+      "sha256": "dfc79bbd38f2b60bcbdc790019ae882842db5b14d7aa65cb0fe01e1db77e2309"
+    },
+    {
+      "path": "ai-service/harness/action/preview.py",
+      "status": "modified",
+      "sha256": "50809a4bbb5cc8fc33c808ff5dc4552d780cf5d8e63c7bbc0d1b7c3658121c72"
+    },
+    {
+      "path": "ai-service/harness/context/builder.py",
+      "status": "modified",
+      "sha256": "c007a75c1e96f4585d3dc3fa1fd50d23c800e89708c8219cf774f104f3ba844f"
+    },
+    {
+      "path": "ai-service/harness/runtime.py",
+      "status": "modified",
+      "sha256": "cb331eff3025f3f4f9eade0ec834d7f3ce41e32fd7ad81a912b9b57ab7cd9a7c"
+    },
+    {
+      "path": "ai-service/retrieval/search.py",
+      "status": "modified",
+      "sha256": "3a8025472405338f6f46fc848ba1bccdfbff97b94a9366dcae9a8aba25e7ee3a"
+    },
+    {
+      "path": "ai-service/retrieval/session.py",
+      "status": "modified",
+      "sha256": "a5eba9bdd9c9bda9a090278405cb7f824c1d48d35f75427317a5040226d8118a"
+    },
+    {
+      "path": "ai-service/tests/test_action_preview.py",
+      "status": "modified",
+      "sha256": "bd4e79eddb75a2029ef321cd2ea429ee7bc493788e3309e0a3deb176fd0eb18b"
+    },
+    {
+      "path": "ai-service/tests/test_config.py",
+      "status": "modified",
+      "sha256": "d9051e05c5bf1d5888ff5922d708c056b6da77c0896ee5847a34dacce573a694"
+    },
+    {
+      "path": "ai-service/tests/test_context.py",
+      "status": "modified",
+      "sha256": "13a5e48065b289958198a7ff96d5df31a1be40dbd9de866df105256cca842181"
+    },
+    {
+      "path": "ai-service/tests/test_harness_knowledge_agent.py",
+      "status": "modified",
+      "sha256": "6d1a805bafbadc7364d124ae569d0e15870e81ba5a877d50903599be2edacc13"
+    },
+    {
+      "path": "ai-service/tests/test_knowledge_tools.py",
+      "status": "modified",
+      "sha256": "403f9ad3536ee6d430565a410f95800f8dcff047081c7e8cc154af8fe1dadfc9"
+    },
+    {
+      "path": "ai-service/tests/test_runtime.py",
+      "status": "modified",
+      "sha256": "7df052272d7c18c97a9b7324615b6a03b5ca6a670c2106738f2193f049d2341b"
+    },
+    {
+      "path": "ai-service/tools/knowledge/kb_grep.py",
+      "status": "modified",
+      "sha256": "8349db619321fba2c92853ab695f32f72e5bd4cc3b4d1da74e06364b43eb523e"
+    },
+    {
+      "path": "ai-service/tools/knowledge/kb_read.py",
+      "status": "modified",
+      "sha256": "99fe388e7bda5674ad31ffe9814a1d892026ed6c4b4e01389b5aa05f4808f049"
+    },
+    {
+      "path": "ai-service/tools/knowledge/kb_search.py",
+      "status": "modified",
+      "sha256": "6a720fae96e23452b0305bed673720b53663f0a8568c345ae6a48a62635b11f1"
+    },
+    {
+      "path": "docs/ai-refactor/AI_MILESTONES.md",
+      "status": "modified",
+      "sha256": "40736435e1f4c8fbc6eab0d6316e9e7a1d45949835b59f038f89a0f6f0a6f910"
+    },
+    {
+      "path": "docs/ai-refactor/AI_REFACTOR_PLAN.md",
+      "status": "modified",
+      "sha256": "9ed5790bc01cae01906355c4ffab6a15ef1b5604d89923c37b45587d4d4b7097"
+    },
+    {
+      "path": "docs/ai-refactor/KNOWLEDGE_AGENT_V3_PLAN.md",
+      "status": "modified",
+      "sha256": "a3755d34a2505cfd47c0313c6ee7aff7292750384aa199392f5a7f74058a3cb6"
+    },
+    {
+      "path": "docs/ai-refactor/KNOWLEDGE_RETRIEVAL_PLAN.md",
+      "status": "modified",
+      "sha256": "2c2ad67dbecdc527a45ce46b21e7a675f54a4a0cef894e033be75f217ab939d5"
+    },
+    {
+      "path": "docs/ai-refactor/README.md",
+      "status": "modified",
+      "sha256": "4501bb8d0609a1705455463fe0a60ace77879a2355a0c7a8e3eb279c17c2ddd5"
+    },
+    {
+      "path": "infra/docker/nacos/configs/anynote-ai-harness.yml",
+      "status": "modified",
+      "sha256": "1ca307ac8c4a9a5618d04ee1f559a02b054576da68dc40c7c16b48dda8ef41e7"
+    },
+    {
+      "path": ".claude/openspec/changes/2026-11-28-kb-tool-content-inline.md",
+      "status": "new",
+      "sha256": "db7b4db79f5cac38e4e349a63475734e2ef560e4051e1183202130f8182816d3"
+    },
+    {
+      "path": "docs/changelist/2026-11-28-kb-tool-content-inline.md",
+      "status": "new",
+      "sha256": "a52d3107075bb0297092a5ff4c843db15d455834a9c8596f39f291757339a470"
+    }
+  ]
+}
