@@ -12,7 +12,7 @@ EXCLUDED_FROM_BASELINE = ("synonym",)
 
 @dataclass
 class CaseResult:
-    """一道题的执行结果。
+    """一道检索层题目的执行结果。
 
     @author 称霸幼儿园
     """
@@ -25,6 +25,7 @@ class CaseResult:
     expected_count: int | None = None
     count: int | None = None
     error: str | None = None
+    semantic_required: bool = False
 
 
 def recall_at_k(expected: list[str], returned: list[str], k: int = 10) -> float | None:
@@ -52,7 +53,7 @@ def leaks(forbidden: list[str], returned: list[str]) -> list[str]:
 
 
 def summarize(results: list[CaseResult], k: int = 10) -> dict[str, Any]:
-    """汇总评测：基线召回率（排除同义改写题）、各场景召回、计数正确率、泄漏与报错。
+    """汇总检索层评测：非语义基线召回率、各场景召回、计数正确率、泄漏与报错。
 
     :param results: 各题结果
     :param k: 召回截断位置
@@ -63,6 +64,7 @@ def summarize(results: list[CaseResult], k: int = 10) -> dict[str, Any]:
     leaked: list[dict[str, Any]] = []
     count_total = 0
     count_correct = 0
+    semantic_excluded = 0
     errors = [result.case_id for result in results if result.error]
     for result in results:
         found = leaks(result.forbidden, result.returned)
@@ -71,11 +73,13 @@ def summarize(results: list[CaseResult], k: int = 10) -> dict[str, Any]:
         if result.expected_count is not None:
             count_total += 1
             count_correct += int(result.count == result.expected_count)
+        if result.semantic_required or result.scenario in EXCLUDED_FROM_BASELINE:
+            semantic_excluded += 1
         recall = recall_at_k(result.expected, result.returned, k)
         if recall is None:
             continue
         per_scenario.setdefault(result.scenario, []).append(recall)
-        if result.scenario not in EXCLUDED_FROM_BASELINE:
+        if not result.semantic_required and result.scenario not in EXCLUDED_FROM_BASELINE:
             baseline.append(recall)
     baseline_recall = sum(baseline) / len(baseline) if baseline else None
     return {
@@ -84,6 +88,7 @@ def summarize(results: list[CaseResult], k: int = 10) -> dict[str, Any]:
         "baselineRecall": baseline_recall,
         "baselineTarget": BASELINE_RECALL_AT_10,
         "baselinePassed": baseline_recall is not None and baseline_recall >= BASELINE_RECALL_AT_10,
+        "semanticExcludedCases": semantic_excluded,
         "scenarioRecall": {name: sum(values) / len(values) for name, values in per_scenario.items()},
         "countAccuracy": count_correct / count_total if count_total else None,
         "leakCount": sum(len(item["refs"]) for item in leaked),
