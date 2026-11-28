@@ -345,6 +345,7 @@ class HybridSearcher:
                 "title": hit.title,
                 "kbId": auth.kb_id,
                 "locator": locator,
+                "content": item.content,
                 "authority": hit.authority,
                 "contentMode": hit.content_mode,
                 "extractionMode": hit.extraction_mode,

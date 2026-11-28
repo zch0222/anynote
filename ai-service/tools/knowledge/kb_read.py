@@ -19,13 +19,15 @@ from retrieval.models import (
 from retrieval.session import RetrievalSession
 from retrieval.text import take_chars, utf16_length
 from tools.knowledge.args import KbReadArgs
-from tools.knowledge.common import KnowledgeToolContext, dumps
+from tools.knowledge.common import RESULT_FULL_CHARS, KnowledgeToolContext, dumps
 
 NAME = "kb_read"
 SUMMARY = "阅读原文"
 DESCRIPTION = (
     "读取一个实体的一段原文并作为证据返回：笔记与文档类条目按标题或行范围，资料（PDF）按页码范围，字幕按毫秒时间范围。"
-    "单次有长度上限，未读完时返回 nextOffset，续读时传相同范围和 offset。"
+    "单次有长度上限，源读取未读完时返回 nextOffset。若 contentTruncated=true，当前 content 只是证据的展示前缀，"
+    "续读当前展示优先使用 contentNextOffset，不要把源 nextOffset 误认为展示终点。"
+    "续读必须重复原 subtype 和原范围（heading、行、页或时间）；doc: 的 offset 按 Python 字符数，其他 ref 按 UTF-16 code unit。"
     "适合核对引用、读取命中位置的完整小节。不适合在不知道内容在哪时盲读，先用 kb_search 或 kb_outline 定位。"
 )
 
@@ -73,6 +75,7 @@ def build(context: KnowledgeToolContext) -> ToolSpec:
             "subtype": args.subtype,
             "title": title,
             "locator": locator,
+            "content": item.content,
             "truncated": next_offset is not None,
             "nextOffset": next_offset,
             "notices": notices,
@@ -85,6 +88,7 @@ def build(context: KnowledgeToolContext) -> ToolSpec:
         description=DESCRIPTION,
         args_model=KbReadArgs,
         handler=handle,
+        full_result_chars=RESULT_FULL_CHARS,
     )
 
 

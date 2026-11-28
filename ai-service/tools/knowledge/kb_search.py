@@ -12,7 +12,10 @@ from tools.knowledge.common import RESULT_FULL_CHARS, KnowledgeToolContext, dump
 NAME = "kb_search"
 SUMMARY = "检索知识库"
 DESCRIPTION = (
-    "在可访问的知识库里混合检索（全文 + 语义 + 条目级），返回带编号的证据，正文在证据里。"
+    "在可访问的知识库里混合检索（全文 + 语义 + 条目级），返回带编号的证据与命中正文。"
+    "条目 contentTruncated=true 只表示当前展示正文被裁短，omitted.results 只表示整条省略。"
+    "需要完整正文时用 kb_read，只传其支持的 ref/subtype 和范围；chunkStart/chunkEnd/sectionPath 不能直接作为 kb_read 参数，"
+    "应先通过大纲或限定检索取得支持的范围。"
     "适合概念性、口语化的问题，以及专有名词、编号；引号里的原话会按短语必须命中。"
     "不适合数数量或列清单（用 kb_query），也不适合在已知的一篇长文档里找某个字面字符串（用 kb_grep）。"
 )

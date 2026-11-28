@@ -3,8 +3,6 @@
 @author 称霸幼儿园
 """
 
-import asyncio
-import time
 from collections.abc import Awaitable
 from typing import Any, TypeVar
 
@@ -16,7 +14,6 @@ from core.config import HarnessRuntimeSettings
 from core.logger import get_logger
 from harness.action.plane import FatalActionError, ToolExecutionError
 from harness.action.policy import BoundAction
-from harness.action.registry import ToolSpec
 from harness.middleware import HarnessMiddleware, Hook, MiddlewareContext, MiddlewareDecision
 from harness.models import ActionErrorCategory, ChatMessage, RunContext, RunScope, RunWorkspace
 from models.catalog import ModelCatalogSnapshot
@@ -69,7 +66,6 @@ class RetrievalSession:
         self._visual_pages = 0
         self.evidence = EvidenceRegistry()
         self._scope: KnowledgeScope | None = None
-        self.prefetched = False
         self._logger = get_logger(__name__)
 
     @property
@@ -294,18 +290,17 @@ class RetrievalSessionStore:
 
 
 class RetrievalSessionMiddleware(HarnessMiddleware):
-    """准备权限范围、首轮检索并管理检索会话生命周期。
+    """准备权限范围并管理检索会话生命周期。
 
     @author 称霸幼儿园
     """
 
-    def __init__(self, store: RetrievalSessionStore, prefetch_tool: ToolSpec | None = None):
+    def __init__(self, store: RetrievalSessionStore):
         self._store = store
-        self._prefetch_tool = prefetch_tool
         self._logger = get_logger(__name__)
 
     async def handle(self, context: MiddlewareContext) -> MiddlewareDecision:
-        """准备权限范围、预取首轮证据并在运行结束时释放会话。
+        """准备权限范围并在运行结束时释放会话。
 
         :param context: 中间件输入
         :return: 放行决定
@@ -326,15 +321,6 @@ class RetrievalSessionMiddleware(HarnessMiddleware):
                 raise
             run.scope_summary = self._scope_summary(run.request.scope, scope)
             run.scope_knowledge_bases = {item.kb_id: item.name for item in scope.knowledge_bases if item.name}
-        elif (
-            context.hook == Hook.BEFORE_PREPARE
-            and self._prefetch_tool is not None
-            and run.runtime.prefetch_enabled
-        ):
-            session = self._store.for_run(run)
-            if not session.prefetched:
-                session.prefetched = True
-                await self._prefetch(context)
         if context.hook == Hook.AFTER_RUN:
             self._store.release(context.run.run_id)
         return MiddlewareDecision()
@@ -390,83 +376,6 @@ class RetrievalSessionMiddleware(HarnessMiddleware):
         """
         ref, _, subtype = key.partition("#")
         return ref, subtype or None
-
-    async def _prefetch(self, context: MiddlewareContext) -> None:
-        """以原始问题执行一次检索并写入证据工作区。
-
-        :param context: Harness 挂载点输入
-        """
-        from tools.knowledge.args import KbSearchArgs
-
-        started = time.monotonic()
-        call_id = f"prefetch-{context.run.run_id}"
-        if context.events is not None:
-            await context.events.emit(
-                "tool.started",
-                {
-                    "id": call_id,
-                    "name": self._prefetch_tool.name,
-                    "summary": self._prefetch_tool.summary,
-                },
-            )
-        try:
-            arguments = KbSearchArgs(query=context.run.request.input)
-            action = BoundAction(
-                run_id=context.run.run_id,
-                agent_version=context.run.agent.version,
-                access_token=context.run.access_token,
-                tool=self._prefetch_tool,
-                arguments=arguments,
-                scope=context.run.request.scope,
-                model_snapshot=context.run.model_snapshot,
-                runtime=context.run.runtime,
-                workspace=context.run.workspace,
-                ocr_enabled=context.run.ocr_enabled,
-                call_id=call_id,
-            )
-            output = await asyncio.wait_for(
-                self._prefetch_tool.handler(arguments, action),
-                timeout=context.run.runtime.tool_timeout_s,
-            )
-            context.run.workspace.add_evidence(
-                [
-                    item.model_copy(update={"selected_reason": "按原句预先检索的候选"})
-                    for item in output.evidence or []
-                ]
-            )
-            result = {
-                "id": call_id,
-                "name": self._prefetch_tool.name,
-                "status": "PARTIAL" if output.partial else "SUCCESS",
-                "hitCount": len(output.evidence or []),
-                "durationMs": int((time.monotonic() - started) * 1000),
-                "errorCategory": None,
-                "retryable": False,
-            }
-        except ToolExecutionError as error:
-            context.run.hints.append(f"首轮检索未完成：{error}")
-            result = {
-                "id": call_id,
-                "name": self._prefetch_tool.name,
-                "status": "FAILED",
-                "hitCount": 0,
-                "durationMs": int((time.monotonic() - started) * 1000),
-                "errorCategory": error.category.value,
-                "retryable": error.retryable,
-            }
-        except TimeoutError:
-            context.run.hints.append("首轮检索未完成：TOOL_TIMEOUT")
-            result = {
-                "id": call_id,
-                "name": self._prefetch_tool.name,
-                "status": "FAILED",
-                "hitCount": 0,
-                "durationMs": int((time.monotonic() - started) * 1000),
-                "errorCategory": ActionErrorCategory.TOOL_TIMEOUT.value,
-                "retryable": True,
-            }
-        if context.events is not None:
-            await context.events.emit("tool.finished", result)
 
     @staticmethod
     def _scope_summary(run_scope: RunScope | None, scope: KnowledgeScope | None) -> str:

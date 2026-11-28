@@ -17,6 +17,9 @@ NAME = "kb_grep"
 SUMMARY = "在原文中查找"
 DESCRIPTION = (
     "在一个实体（ref）或一个知识库（kb_id）里查找字面字符串，返回命中行、行号和前后几行，每处命中是一条证据。"
+    "条目 contentTruncated=true 只表示当前展示正文被裁短，omitted.results 只表示整条省略。"
+    "需要完整命中时用 kb_read，重复原 ref/subtype 和受支持的范围；资料的 pageNo 可映射为 start_page=end_page=pageNo，"
+    "其他 locator 字段不能原样透传，应先通过大纲或限定检索取得支持的范围。"
     "适合公式、代码片段、型号、带特殊符号的名称，或在一份长文档里定位某个词。"
     "只做字面匹配，不支持正则；不适合概念性的问题（用 kb_search）。"
 )
@@ -75,7 +78,7 @@ def build(context: KnowledgeToolContext) -> ToolSpec:
                 )
                 evidence.append(item)
                 results.append({"evidenceId": item.evidence_id, "ref": auth.ref, "subtype": auth.subtype,
-                                "title": title, "locator": locator})
+                                "title": title, "locator": locator, "content": item.content})
         payload = {"results": results, "truncated": truncated, "notices": [] if results else [NO_MATCH_MESSAGE]}
         return ToolOutput(
             content=dumps(payload),

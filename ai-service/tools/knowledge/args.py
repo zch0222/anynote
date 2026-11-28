@@ -96,7 +96,14 @@ class KbReadArgs(_Args):
     end_page: int | None = Field(default=None, ge=1, description="资料的结束页（含）")
     start_time_ms: int | None = Field(default=None, ge=0, description="字幕的起始毫秒（含）")
     end_time_ms: int | None = Field(default=None, ge=0, description="字幕的结束毫秒（含）")
-    offset: int = Field(default=0, ge=0, description="续读位置，使用上次返回的 nextOffset")
+    offset: int = Field(
+        default=0,
+        ge=0,
+        description=(
+            "续读位置，使用源 nextOffset 或展示 contentNextOffset；展示续读优先后者。"
+            "doc: 按 Python 字符数，其他 ref 按 UTF-16 code unit；必须同时重复原 subtype 和原范围"
+        ),
+    )
 
     @model_validator(mode="after")
     def _single_range(self) -> "KbReadArgs":

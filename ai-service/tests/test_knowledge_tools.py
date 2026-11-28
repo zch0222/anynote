@@ -8,6 +8,8 @@ import json
 import pytest
 from elastic_transport import ConnectionError as TransportConnectionError
 
+from agents.knowledge_retrieval.agent import AgentFinishArgs, CitationQuote
+from agents.knowledge_retrieval.response import validate_answer
 from clients._internal import InternalServiceError
 from harness.action.plane import ActionPlane, FatalActionError
 from harness.models import ActionErrorCategory, ActionStatus, RunScope, ToolCall
@@ -75,6 +77,29 @@ def test_registers_eight_read_only_tools_with_confirmed_summaries():
         assert "不适合" in spec.description or "不含正文" in spec.description or "不做" in spec.description
 
 
+def test_content_tool_definitions_describe_display_truncation_and_resume_contract():
+    """正文工具说明展示裁剪、整条省略与受支持的续读边界。"""
+    registry, _store = make_toolkit(FakeKnowledgeClient(), FakeIndexReader())
+    read_description = registry.get("kb_read").description
+    grep_description = registry.get("kb_grep").description
+    search_description = registry.get("kb_search").description
+
+    for description in (read_description, grep_description, search_description):
+        assert "contentTruncated" in description
+    assert "contentNextOffset" in read_description
+    assert "nextOffset" in read_description
+    assert "原 subtype" in read_description and "原范围" in read_description
+    assert "doc:" in read_description and "UTF-16" in read_description
+    for description in (grep_description, search_description):
+        assert "omitted.results" in description
+        assert "kb_read" in description
+    assert "pageNo" in grep_description and "start_page=end_page" in grep_description
+    assert "chunkStart/chunkEnd/sectionPath" in search_description
+    offset = registry.get("kb_read").args_model.model_json_schema()["properties"]["offset"]
+    for text in ("nextOffset", "contentNextOffset", "doc:", "UTF-16", "原 subtype", "原范围"):
+        assert text in offset["description"]
+
+
 async def test_search_returns_evidence_drops_unreadable_and_marks_stale():
     """检索返回编号证据，第二段不可读的被丢弃，版本不一致的标记滞后。"""
     client = FakeKnowledgeClient()
@@ -89,6 +114,7 @@ async def test_search_returns_evidence_drops_unreadable_and_marks_stale():
     assert result.status == ActionStatus.SUCCESS
     payload = _payload(result)
     assert [item["ref"] for item in payload["results"]] == ["note:1"]
+    assert payload["results"][0]["content"] == "第一段\n第二段"
     assert payload["results"][0]["stale"] is True
     assert STALE_MESSAGE in payload["notices"]
     assert SEMANTIC_UNAVAILABLE_MESSAGE not in payload["notices"]
@@ -100,6 +126,68 @@ async def test_search_returns_evidence_drops_unreadable_and_marks_stale():
     assert result.diagnostics["dropped"] == 1
     assert result.diagnostics["semantic"] == "disabled"
     assert "无权内容" not in result.content
+
+
+async def test_search_reread_returns_registered_new_snapshot():
+    """检索内容变化后返回新证据编号，重复新快照仍复用编号。"""
+    client = FakeKnowledgeClient()
+    client.allow("note:1")
+    index = FakeIndexReader()
+    index.lexical_hits = [chunk("note:1", 0, "旧版本：价格是 100 元")]
+    registry, _store = make_toolkit(client, index)
+    run = make_tool_run()
+    plane = ActionPlane(registry)
+    arguments = {"query": "期末复习资料整理计划表"}
+
+    first = await plane.execute(run, ToolCall(call_id="c1", name="kb_search", arguments=arguments))
+    plane.observe(run, first)
+    index.lexical_hits = [chunk("note:1", 0, "新版本：价格是 200 元")]
+    second = await plane.execute(run, ToolCall(call_id="c2", name="kb_search", arguments=arguments))
+    plane.observe(run, second)
+    third = await plane.execute(run, ToolCall(call_id="c3", name="kb_search", arguments=arguments))
+    plane.observe(run, third)
+
+    first_row = _payload(first)["results"][0]
+    second_row = _payload(second)["results"][0]
+    third_row = _payload(third)["results"][0]
+    assert (first_row["evidenceId"], first_row["content"]) == ("E1", "旧版本：价格是 100 元")
+    assert (second_row["evidenceId"], second_row["content"]) == ("E2", "新版本：价格是 200 元")
+    assert second_row["content"] == second.evidence[0].content
+    assert third_row["evidenceId"] == "E2"
+    assert third_row["content"] == third.evidence[0].content
+    assert [(item.evidence_id, item.content) for item in run.workspace.evidence] == [
+        ("E1", "旧版本：价格是 100 元"),
+        ("E2", "新版本：价格是 200 元"),
+    ]
+
+
+async def test_search_long_result_keeps_following_short_result():
+    """长检索结果只收缩正文，后续短结果的编号与定位不连坐省略。"""
+    client = FakeKnowledgeClient()
+    client.allow("note:1")
+    client.allow("note:2")
+    index = FakeIndexReader()
+    index.lexical_hits = [chunk("note:1", 0, "长" * 10000), chunk("note:2", 0, "较短命中")]
+    registry, _store = make_toolkit(client, index)
+    run = make_tool_run()
+    plane = ActionPlane(registry)
+
+    result = await plane.execute(
+        run, ToolCall(call_id="c1", name="kb_search", arguments={"query": "期末复习资料整理计划表"}),
+    )
+    observation = plane.observe(run, result)
+    payload = json.loads(observation.content)
+
+    assert len(result.content) > 10000
+    assert [row["evidenceId"] for row in payload["results"]] == ["E1", "E2"]
+    assert [row["locator"] for row in payload["results"]] == [
+        {"chunkStart": 0, "chunkEnd": 0}, {"chunkStart": 0, "chunkEnd": 0},
+    ]
+    assert payload["results"][0]["contentTruncated"] is True
+    assert 0 < len(payload["results"][0]["content"]) < 10000
+    assert payload["results"][1]["content"] == "较短命中"
+    assert "contentTruncated" not in payload["results"][1]
+    assert "omitted" not in payload
 
 
 async def test_search_uses_semantic_channel_when_index_matches_model():
@@ -213,11 +301,92 @@ async def test_read_note_truncates_and_returns_java_offset():
     result = await _call(registry, run, "kb_read", {"ref": "note:1", "heading": "第一章"})
 
     payload = _payload(result)
+    assert payload["content"] == result.evidence[0].content
     assert payload["nextOffset"] == 501
     assert payload["notices"] == [CONTINUE_READ_MESSAGE.format(offset=501)]
     assert len(result.evidence[0].content) == 500
     assert result.evidence[0].locator == {"offset": 0, "heading": "第一章"}
     assert client.calls[-1][1]["heading"] == "第一章"
+
+
+async def test_read_default_length_result_is_observed_whole():
+    """复现：2000 字正文加上元数据超过默认大结果上限，观察里不应退化成 500 字片段。"""
+    client = FakeKnowledgeClient()
+    client.allow("note:1")
+    client.contents["note:1"] = [ContentResult(ref="note:1", title="笔记", content="字" * 1990)]
+    registry, _store = make_toolkit(client, FakeIndexReader())
+    run = make_tool_run()
+    plane = ActionPlane(registry)
+
+    result = await plane.execute(run, ToolCall(call_id="c1", name="kb_read", arguments={"ref": "note:1"}))
+    observation = plane.observe(run, result)
+
+    assert len(result.content) > run.runtime.large_result_chars
+    assert observation.content == result.content
+    assert observation.result_ref is None
+    assert _payload(result)["content"] == "字" * 1990
+
+
+async def test_read_reread_preserves_old_snapshot_and_validates_new_citation():
+    """同范围重读新正文时追加证据，引用核验使用各自正文快照。"""
+    client = FakeKnowledgeClient()
+    client.allow("note:1")
+    client.contents["note:1"] = [ContentResult(
+        ref="note:1", title="笔记", contentVersion="v1", content="旧版本：价格是 100 元",
+    )]
+    registry, _store = make_toolkit(client, FakeIndexReader())
+    run = make_tool_run()
+    plane = ActionPlane(registry)
+    arguments = {"ref": "note:1", "heading": "第一章", "offset": 0}
+
+    first = await plane.execute(run, ToolCall(call_id="c1", name="kb_read", arguments=arguments))
+    plane.observe(run, first)
+    client.contents["note:1"] = [ContentResult(
+        ref="note:1", title="笔记", contentVersion="v1", content="新版本：价格是 200 元",
+    )]
+    second = await plane.execute(run, ToolCall(call_id="c2", name="kb_read", arguments=arguments))
+    plane.observe(run, second)
+    third = await plane.execute(run, ToolCall(call_id="c3", name="kb_read", arguments=arguments))
+    plane.observe(run, third)
+
+    assert (_payload(first)["evidenceId"], _payload(first)["content"]) == ("E1", "旧版本：价格是 100 元")
+    assert (_payload(second)["evidenceId"], _payload(second)["content"]) == ("E2", "新版本：价格是 200 元")
+    assert _payload(second)["content"] == second.evidence[0].content
+    assert _payload(third)["evidenceId"] == "E2"
+    assert [(item.evidence_id, item.content) for item in run.workspace.evidence] == [
+        ("E1", "旧版本：价格是 100 元"),
+        ("E2", "新版本：价格是 200 元"),
+    ]
+    valid = validate_answer(
+        AgentFinishArgs(
+            outcome="ANSWERED", answer="新价格[2]",
+            citations=[CitationQuote(index=2, quote="价格是 200 元")],
+        ),
+        run.workspace.evidence,
+        None,
+        tool_calls=3,
+    )
+    assert valid.issues == []
+    invalid = validate_answer(
+        AgentFinishArgs(
+            outcome="ANSWERED", answer="旧编号新正文[1]",
+            citations=[CitationQuote(index=1, quote="价格是 200 元")],
+        ),
+        run.workspace.evidence,
+        None,
+        tool_calls=3,
+    )
+    assert "INVALID_CITATION" in [issue.code for issue in invalid.issues]
+    old = validate_answer(
+        AgentFinishArgs(
+            outcome="ANSWERED", answer="旧价格[1]",
+            citations=[CitationQuote(index=1, quote="价格是 100 元")],
+        ),
+        run.workspace.evidence,
+        None,
+        tool_calls=3,
+    )
+    assert old.issues == []
 
 
 async def test_read_unreadable_or_notice_is_not_found():
@@ -308,8 +477,100 @@ async def test_grep_single_entity_reads_all_pages():
 
     payload = _payload(result)
     assert [item["locator"]["line"] for item in payload["results"]] == [2, 4]
+    assert payload["results"][0]["content"] == "a\nE=mc^2\nb"
     assert result.evidence[0].content == "a\nE=mc^2\nb"
     assert client.count("content") == 2
+
+
+async def test_grep_reread_returns_registered_new_snapshot():
+    """命中上下文变化后追加证据，返回正文始终来自登记快照。"""
+    client = FakeKnowledgeClient()
+    client.allow("note:1")
+    client.contents["note:1"] = [ContentResult(
+        ref="note:1", title="笔记", content="价格 100 元\nneedle",
+    )]
+    registry, _store = make_toolkit(client, FakeIndexReader())
+    run = make_tool_run()
+    plane = ActionPlane(registry)
+    arguments = {"pattern": "needle", "ref": "note:1", "context_lines": 1}
+
+    first = await plane.execute(run, ToolCall(call_id="c1", name="kb_grep", arguments=arguments))
+    plane.observe(run, first)
+    client.contents["note:1"] = [ContentResult(
+        ref="note:1", title="笔记", content="价格 200 元\nneedle",
+    )]
+    second = await plane.execute(run, ToolCall(call_id="c2", name="kb_grep", arguments=arguments))
+    plane.observe(run, second)
+    third = await plane.execute(run, ToolCall(call_id="c3", name="kb_grep", arguments=arguments))
+    plane.observe(run, third)
+
+    assert _payload(first)["results"][0]["evidenceId"] == "E1"
+    second_row = _payload(second)["results"][0]
+    third_row = _payload(third)["results"][0]
+    assert second_row["evidenceId"] == "E2"
+    assert second_row["content"] == second.evidence[0].content == "价格 200 元\nneedle"
+    assert third_row["evidenceId"] == "E2"
+    assert third_row["content"] == third.evidence[0].content
+    assert [item.content for item in run.workspace.evidence] == ["价格 100 元\nneedle", "价格 200 元\nneedle"]
+    assert first.evidence[0].locator == second.evidence[0].locator == third.evidence[0].locator
+
+
+@pytest.mark.parametrize("scope", [{"ref": "note:1"}, {"kb_id": 1}])
+async def test_grep_long_hit_keeps_all_locations_for_ref_and_kb_scope(scope):
+    """单行长命中在实体与库范围下都保留全部命中定位和后续短正文。"""
+    client = FakeKnowledgeClient()
+    client.allow("note:1")
+    client.contents["note:1"] = [ContentResult(
+        ref="note:1", title="笔记", content="needle" + "长" * 10000 + "\nneedle 较短",
+    )]
+    index = FakeIndexReader()
+    index.phrase_keys = ["note:1"]
+    registry, _store = make_toolkit(client, index)
+    run = make_tool_run()
+    plane = ActionPlane(registry)
+
+    result = await plane.execute(run, ToolCall(
+        call_id="c1", name="kb_grep", arguments={"pattern": "needle", "context_lines": 0, **scope},
+    ))
+    observation = plane.observe(run, result)
+    payload = json.loads(observation.content)
+
+    assert len(result.content) > 10000
+    assert [row["evidenceId"] for row in payload["results"]] == ["E1", "E2"]
+    assert [row["ref"] for row in payload["results"]] == ["note:1", "note:1"]
+    assert [row["locator"]["line"] for row in payload["results"]] == [1, 2]
+    assert payload["results"][0]["contentTruncated"] is True
+    assert 0 < len(payload["results"][0]["content"]) < 10000
+    assert payload["results"][1]["content"] == "needle 较短"
+    assert "contentTruncated" not in payload["results"][1]
+    assert "omitted" not in payload
+
+
+async def test_grep_long_context_lines_keep_hit_location():
+    """命中前后行超长时仍保留命中编号、行号与可续读状态。"""
+    client = FakeKnowledgeClient()
+    client.allow("note:1")
+    client.contents["note:1"] = [ContentResult(
+        ref="note:1", title="笔记", content="前" * 10000 + "\nneedle\n" + "后" * 10000,
+    )]
+    registry, _store = make_toolkit(client, FakeIndexReader())
+    run = make_tool_run()
+    plane = ActionPlane(registry)
+
+    result = await plane.execute(run, ToolCall(
+        call_id="c1", name="kb_grep",
+        arguments={"pattern": "needle", "ref": "note:1", "context_lines": 1},
+    ))
+    observation = plane.observe(run, result)
+    payload = json.loads(observation.content)
+
+    assert len(payload["results"]) == 1
+    row = payload["results"][0]
+    assert row["evidenceId"] == "E1"
+    assert row["locator"] == {"line": 2, "startLine": 1, "endLine": 3}
+    assert row["contentTruncated"] is True
+    assert 0 < len(row["content"]) < len(result.evidence[0].content)
+    assert result.evidence[0].content.startswith(row["content"])
 
 
 async def test_grep_knowledge_base_uses_phrase_candidates():
