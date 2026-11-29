@@ -733,8 +733,7 @@ export function agentRetrievalTests(mobile: boolean) {
       });
       const row = page.getByTestId(`conversation-item-${currentId}`);
 
-      await row.getByRole("button", { name: /操作$/ }).click();
-      await page.getByRole("menuitem", { name: "删除" }).click();
+      await row.getByRole("button", { name: /^删除会话「/ }).click();
       await expect.poll(() => seenDialogs.length).toBe(2);
       expect(seenDialogs[0]).toMatch(/^confirm:删除会话「.+」？删除后不可恢复。$/);
       expect(seenDialogs[1]).toBe("confirm:改动尚未保存，离开后会丢失。确定离开吗？");
@@ -745,8 +744,7 @@ export function agentRetrievalTests(mobile: boolean) {
       await expect(editor).toContainText("M19守卫草稿");
 
       acceptLeave = true;
-      await row.getByRole("button", { name: /操作$/ }).click();
-      await page.getByRole("menuitem", { name: "删除" }).click();
+      await row.getByRole("button", { name: /^删除会话「/ }).click();
       await expect(page).toHaveURL(/\/ai\/chat$/);
       await expect(page.getByTestId(`conversation-item-${currentId}`)).toHaveCount(0);
       expect(deleteRequests).toHaveLength(1);
