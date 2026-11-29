@@ -26,6 +26,7 @@ from clients.knowledge import KnowledgeClient
 from clients.model_provider import ModelProviderClient
 from core.config import HarnessRuntimeSettings, IndexerRuntimeSettings, get_settings
 from evals.pdf_fixtures import build_corpus_pdf
+from evals.run_retrieval import override_retrieval
 from evals.scorer import AgentRunRecord, CaseScore, LLMJudgeScorer, score_case, summarize_agent_scores
 from evals.seed import load_corpus, login, render_templates
 from harness.action.registry import ToolRegistry
@@ -1296,10 +1297,16 @@ def parse_runtime_overrides(items: list[str]) -> dict[str, Any]:
 def harness_runtime(overrides: dict[str, Any] | None = None) -> HarnessRuntimeSettings:
     """按覆盖项构造经校验的 Harness 运行参数。
 
-    :param overrides: 运行参数覆盖，字段名与 HarnessRuntimeSettings 一致
+    :param overrides: 运行参数覆盖，键必须是 HarnessRuntimeSettings 的字段名或其连字符别名
     :return: 运行参数；字段不存在或越界时抛校验错误
     """
-    return HarnessRuntimeSettings.model_validate(dict(overrides or {}))
+    values = dict(overrides or {})
+    valid = set(HarnessRuntimeSettings.model_fields)
+    aliases = {field.alias for field in HarnessRuntimeSettings.model_fields.values() if field.alias}
+    unknown = sorted(key for key in values if key not in valid and key not in aliases)
+    if unknown:
+        raise ValueError(f"未知的运行参数：{', '.join(unknown)}")
+    return HarnessRuntimeSettings.model_validate(values)
 
 
 def is_infra_failure(score: CaseScore) -> bool:
@@ -1527,13 +1534,7 @@ async def run_offline_case(
         )
         effective_snapshot = snapshot or default_offline_snapshot(supports_vision=True)
         if "read_max_chars" in overrides:
-            effective_snapshot = effective_snapshot.model_copy(
-                update={
-                    "retrieval": effective_snapshot.retrieval.model_copy(
-                        update={"read_max_chars": int(overrides["read_max_chars"])}
-                    )
-                }
-            )
+            effective_snapshot = override_retrieval(effective_snapshot, {"read_max_chars": overrides["read_max_chars"]})
         scope, history = resolve_agent_case(case, kb_ids=env.kb_ids, key_to_ref=env.key_to_ref)
         return await execute_case(
             model,
@@ -1588,6 +1589,8 @@ async def run_live_case(
     runtime = (runtime or HarnessRuntimeSettings()).model_copy(
         update={k: v for k, v in overrides.items() if k in HarnessRuntimeSettings.model_fields}
     )
+    if "read_max_chars" in overrides:
+        snapshot = override_retrieval(snapshot, {"read_max_chars": overrides["read_max_chars"]})
     scope, history = resolve_agent_case(case, kb_ids=kb_ids, key_to_ref=key_to_ref)
     run_id = f"eval-agent-{case['id']}-{iteration}" + (f"-a{attempt}" if attempt > 1 else "")
     record, score = await execute_case(

@@ -4,6 +4,7 @@
 """
 
 import json
+from pathlib import Path
 
 import pytest
 from evals import run_ablation
@@ -34,7 +35,43 @@ def test_summarize_details_computes_recall_mrr_and_hits():
     assert summary["recallAt10"] == 0.5
     assert summary["mrr"] == pytest.approx((1.0 + 1 / 3 + 0.0 + 1.0) / 4)
     assert summary["hits"] == {"a": True, "b": True, "c": False, "d": False}
-    assert run_ablation.summarize_details([]) == {"cases": 0, "recallAt10": 0.0, "mrr": 0.0, "hits": {}}
+    assert run_ablation.summarize_details([]) == {
+        "cases": 0, "recallAt10": 0.0, "mrr": 0.0, "hits": {}, "countHits": {}, "errors": []}
+
+
+def test_summarize_details_excludes_empty_expected_and_truncates_top10():
+    """空 expected 的题不参与召回与 MRR；返回先去重再截前十，报错题记未命中且倒数排名为 0。"""
+    details = [
+        {"case_id": "empty-expected", "expected": [], "returned": ["n1"], "count": 3, "expected_count": 3},
+        {"case_id": "count-wrong", "expected": [], "returned": [], "count": 2, "expected_count": 5},
+        {"case_id": "error-case", "expected": [], "returned": [], "error": "TIMEOUT", "expected_count": 1, "count": 0},
+        {"case_id": "rank17", "expected": ["overview"], "returned": [f"x{i}" for i in range(16)] + ["overview"]},
+        {"case_id": "duplicates", "expected": ["n1"], "returned": ["n1", "n1", "n1"]},
+        {"case_id": "error-hit", "expected": ["n1"], "returned": ["n1"], "error": "PARTIAL"},
+    ]
+    summary = run_ablation.summarize_details(details)
+    assert summary["cases"] == 3
+    assert summary["hits"] == {"rank17": False, "duplicates": True, "error-hit": False}
+    assert summary["recallAt10"] == pytest.approx(1 / 3)
+    assert summary["mrr"] == pytest.approx((0.0 + 1.0 + 0.0) / 3)
+    assert summary["countHits"] == {"empty-expected": True, "count-wrong": False, "error-case": False}
+    assert summary["errors"] == ["error-case", "error-hit"]
+
+    only_empty = run_ablation.summarize_details([{"case_id": "x", "expected": [], "returned": []}])
+    assert only_empty["cases"] == 0 and only_empty["recallAt10"] == 0.0 and only_empty["mrr"] == 0.0
+
+
+def test_decide_default_counts_count_hits_regression_and_new_errors():
+    """计数题退化与变体新增报错题都计入退化清单。"""
+    baseline = {"recallAt10": 0.8, "hits": {"a": True}, "countHits": {"c1": True}, "errors": []}
+    variant = {"recallAt10": 0.9, "hits": {"a": True}, "countHits": {"c1": False}, "errors": ["c2"], "leaks": 0, "value": 20}
+    result = run_ablation.decide_default("rrf_k", baseline, variant)
+    assert result["adopt"] is False
+    assert result["regressedCases"] == ["c1", "c2"]
+
+    compatible = run_ablation.decide_default("rrf_k", {"recallAt10": 0.8, "hits": {"a": True}},
+                                             {"recallAt10": 0.9, "hits": {"a": True}, "leaks": 0, "value": 20})
+    assert compatible["regressedCases"] == [] and compatible["adopt"] is True
 
 
 def test_decide_default_requires_gain_without_regression_or_leaks():
@@ -80,7 +117,60 @@ def test_choose_render_scale_prefers_smallest_qualified_and_keeps_current():
     leak_at_best = run_ablation.choose_render_scale(
         [{"value": 1.0, "similarity": 0.99, "recallAt10": 1.0, "leaks": 1}], 2.0)
     assert leak_at_best["chosen"] is None and leak_at_best["changed"] is False
+    assert leak_at_best["reason"] == "没有满足条件的倍率"
     assert run_ablation.choose_render_scale([], 2.0)["chosen"] is None
+
+
+def test_choose_render_scale_ignores_leaked_high_scores_and_float_boundary():
+    """含泄漏的高分样本不参与最佳值计算；相似度差落在浮点边界时仍按容差并列。"""
+    samples = [
+        {"value": 1.0, "similarity": 0.99, "recallAt10": 1.0, "leaks": 2},
+        {"value": 1.5, "similarity": 0.96, "recallAt10": 1.0, "leaks": 0},
+        {"value": 2.0, "similarity": 0.955, "recallAt10": 1.0, "leaks": 0},
+    ]
+    result = run_ablation.choose_render_scale(samples, 3.0)
+    assert result["bestSimilarity"] == 0.96
+    assert result["chosen"] == 1.5 and result["qualified"] == [1.5, 2.0]
+
+    boundary = [
+        {"value": 1.5, "similarity": 0.5097, "recallAt10": 1.0, "leaks": 0},
+        {"value": 2.0, "similarity": 0.4997, "recallAt10": 1.0, "leaks": 0},
+    ]
+    result = run_ablation.choose_render_scale(boundary, 3.0)
+    assert result["qualified"] == [1.5, 2.0]
+
+    recall_boundary = [
+        {"value": 1.5, "similarity": 0.9, "recallAt10": 0.8, "leaks": 0},
+        {"value": 2.0, "similarity": 0.9, "recallAt10": 0.8 - 1e-12, "leaks": 0},
+    ]
+    result = run_ablation.choose_render_scale(recall_boundary, 3.0)
+    assert result["qualified"] == [1.5, 2.0]
+
+
+async def test_run_query_baseline_and_variants_use_current_defaults(monkeypatch):
+    """查询期消融基线显式取 CURRENT_DEFAULTS，变体在其上只改一个参数，跳过等于默认值的取值。"""
+    captured: list[dict] = []
+
+    async def fake_run(seed_path, dataset_path, gateway, include_semantic, *, retrieval_overrides=None, only_ids=None):
+        captured.append(retrieval_overrides)
+        return {"details": [], "leakCount": 0, "errors": []}
+
+    monkeypatch.setattr(run_ablation.run_retrieval, "run", fake_run)
+    report = await run_ablation.run_query(Path("seed.json"), Path("dataset.jsonl"), "http://gateway")
+
+    expected_defaults = {name: run_ablation.CURRENT_DEFAULTS[name] for name in run_ablation.QUERY_GRID}
+    assert captured[0] == expected_defaults
+    total_values = sum(len(values) for values in run_ablation.QUERY_GRID.values())
+    assert len(captured) == 1 + total_values - len(run_ablation.QUERY_GRID)
+    for overrides in captured[1:]:
+        changed = {key: value for key, value in overrides.items() if value != expected_defaults.get(key)}
+        assert len(changed) == 1
+        name, value = next(iter(changed.items()))
+        assert value != run_ablation.CURRENT_DEFAULTS[name]
+        for key in expected_defaults:
+            if key != name:
+                assert overrides[key] == expected_defaults[key]
+    assert report["baseline"]["cases"] == 0
 
 
 def test_expected_ocr_text_joins_lines_boxes_and_bars_in_page_order():

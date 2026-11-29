@@ -178,6 +178,20 @@ def test_read_grep_and_resume_flows_follow_tool_payloads(provider):
     assert resume[3]["text"] == "续读完成，共读取 3 次，末尾内容：最后一段 TAIL-OK[1]"
 
 
+def test_read_and_resume_honor_prompt_offset_parameter(provider):
+    """提示里声明的 offset 作为首轮读取起点，不再硬编码为 0。"""
+    client, _state = provider
+    read = _play(client, "M168READ ref=note:7 offset=500 读一下", lambda tool: {"evidenceId": "E1", "content": "中段内容", "truncated": False, "nextOffset": None})
+    assert _args(read[0]) == {"ref": "note:7", "offset": 500}
+
+    pages = [
+        {"evidenceId": "E1", "content": "续段", "truncated": True, "nextOffset": 900},
+        {"evidenceId": "E2", "content": "末尾 TAIL-9", "truncated": False, "nextOffset": None},
+    ]
+    resume = _play(client, "M168RESUME ref=note:7 offset=500 请读完", lambda tool: pages.pop(0))
+    assert [_args(turn)["offset"] for turn in resume[:2]] == [500, 900]
+
+
 def test_abort_flows_break_first_attempt_then_complete(provider):
     """断流脚本的首次请求在思考或正文阶段直接断开连接，同一问题的后续请求正常完成。"""
     client, state = provider

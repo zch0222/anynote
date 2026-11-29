@@ -7,7 +7,8 @@
 
 流程：确认 web 生产包可访问 → 备份 agent_main → 启动脚本化模型容器 → 临时注册供应商并把 agent_main 指向它
 （推理格式 reasoning_content、回传 original）→ 逐组运行 Playwright 并做落库后置核对 → 无论成败都按备份恢复
-agent_main、删除临时供应商与容器。cleanup 用于中断后的补恢复，不删除账号。
+agent_main、删除临时供应商与容器。每次运行创建一次性临时超管，登出并清除其 Redis 令牌后删除账号；
+cleanup 用于中断后的补恢复，并释放未清完的临时超管。
 
 @author 称霸幼儿园
 """
@@ -28,6 +29,7 @@ from evals.realstack import (
     RealstackError,
     binding_snapshot,
     container_network,
+    require_int,
     scripted_binding,
     scripted_provider_payload,
     sql,
@@ -37,16 +39,19 @@ from evals.realstack import (
 from evals.run_realstack_checks import (
     PROVIDER_PATH,
     ScriptedControl,
-    account_of,
-    ensure_accounts,
+    admin_released,
+    create_temp_admin,
+    load_state,
+    recover,
+    release_temp_admin,
     restore,
+    restore_succeeded,
 )
 from evals.scripted_provider import PROCESS_REASONING
 
 WEB_DIR = Path(__file__).resolve().parents[2] / "apps" / "web"
 DEFAULT_BASE_URL = "http://localhost:3107"
 PROCESS_MARKER = "M17PROCESS"
-PROCESS_TURNS = 3
 # 各组用例：specs 为 apps/web/e2e 下的文件，gate 为启用该组的环境变量
 GROUPS: dict[str, dict[str, Any]] = {
     "process": {"specs": ["agent-process.spec.ts", "mobile-agent-process.spec.ts"], "gate": "E2E_AGENT_PROCESS",
@@ -98,7 +103,7 @@ def process_runs(records: list[dict]) -> list[list[dict]]:
     current: list[dict] = []
     for record in records:
         if record.get("marker") == PROCESS_MARKER:
-            if current and current[-1].get("turn") == PROCESS_TURNS - 1 and record.get("turn") == 0:
+            if current and record.get("turn") == 0:
                 runs.append(current)
                 current = []
             current.append(record)
@@ -135,52 +140,93 @@ def check_agent_runs(rows: list[str], expected: int | None) -> dict:
     return {"passed": passed, "runs": parsed, "expected": expected}
 
 
+def latest_agent_run_id(container: str) -> int:
+    """取出 a_agent_run 当前最大 id，没有行时为 0。
+
+    :param container: MySQL 容器名
+    :return: 最大 id
+    """
+    rows = sql(container, "SELECT COALESCE(MAX(id), 0) FROM a_agent_run;")
+    return int(rows[0]) if rows else 0
+
+
+def agent_runs_since(container: str, provider_key: str, after_id: int) -> list[str]:
+    """查出指定供应商在起始 id 之后新增的运行记录行。
+
+    :param container: MySQL 容器名
+    :param provider_key: 供应商标识
+    :param after_id: 本组运行前记录的最大 id
+    :return: 查询输出的制表符分隔行
+    """
+    require_int("after_id", after_id)
+    return sql(container,
+               f"SELECT run_id, outcome, tool_calls, first_output_ms FROM a_agent_run "
+               f"WHERE provider='{provider_key}' AND id > {after_id} ORDER BY id;")
+
+
 def execute(gateway: Gateway, state_path: Path, report_path: Path, groups: list[str], base_url: str) -> int:
-    """切换绑定后逐组运行 Playwright，并在结束后恢复。"""
+    """切换绑定后逐组运行 Playwright，并在结束后恢复；任何路径都释放一次性临时超管。"""
     if not wait_http(base_url, 10):
         raise RealstackError(f"web 生产包不可访问：{base_url}")
-    state = ensure_accounts(gateway, state_path)
-    admin = account_of(state, "admin", gateway)
     binding_path = state_path.with_suffix(".e2e-binding.json")
-    container = f"anynote-m168-e2e-{secrets.token_hex(3)}"
-    provider_key = f"m168-e2e-{secrets.token_hex(4)}"
-    snapshot = binding_snapshot(gateway.call("GET", "/api/ai/v1/admin/model-providers/logical/agent_main", admin.token))
-    binding_path.write_text(json.dumps({"snapshot": snapshot, "providerKey": provider_key, "container": container},
-                                       ensure_ascii=False, indent=2), encoding="utf-8")
-    report: dict[str, Any] = {"bindingBefore": snapshot, "providerKey": provider_key, "container": container, "groups": {}}
+    if binding_path.exists():
+        raise RealstackError(f"发现未恢复的绑定备份 {binding_path}，请先执行 --command cleanup")
+    state = load_state(state_path)
+    report: dict[str, Any] = {"groups": {}}
+    admin: Account | None = None
     try:
-        control = ScriptedControl(start_scripted_container(
-            container, container_network(DEFAULT_HARNESS_CONTAINER), str(PROVIDER_PATH)))
-        if not wait_http(f"{control.url()}/control/stats", 30):
-            raise RealstackError("脚本化模型未就绪")
-        gateway.call("POST", "/api/ai/v1/admin/model-providers", admin.token,
-                     json=scripted_provider_payload(provider_key, f"http://{container}:8000/v1"))
-        gateway.call("PUT", "/api/ai/v1/admin/model-providers/logical/agent_main", admin.token, json=scripted_binding(provider_key))
-        for group in groups:
-            control.reset()
-            log_path = report_path.with_name(f"{report_path.stem}-{group}.log")
-            code = run_playwright(group, playwright_env(group, base_url, os.environ.get("E2E_ES_URL", "http://localhost:9200")), log_path)
-            outcome: dict[str, Any] = {"playwrightPassed": code == 0, "exitCode": code, "log": str(log_path)}
-            if group == "process":
-                outcome["reasoningPassthrough"] = check_passthrough(control.requests())
-            outcome["agentRuns"] = check_agent_runs(
-                sql(gateway.mysql_container,
-                    f"SELECT run_id, outcome, tool_calls, first_output_ms FROM a_agent_run "
-                    f"WHERE provider='{provider_key}' ORDER BY id;"),
-                GROUPS[group].get("expectedRuns"),
-            )
-            report["groups"][group] = outcome
-    except Exception as error:  # noqa: BLE001 - 任何失败都必须走恢复
+        admin = create_temp_admin(gateway, state_path, state)
+        container = f"anynote-m168-e2e-{secrets.token_hex(3)}"
+        provider_key = f"m168-e2e-{secrets.token_hex(4)}"
+        snapshot = binding_snapshot(gateway.call("GET", "/api/ai/v1/admin/model-providers/logical/agent_main", admin.token))
+        binding_path.write_text(json.dumps({"snapshot": snapshot, "providerKey": provider_key, "container": container},
+                                           ensure_ascii=False, indent=2), encoding="utf-8")
+        report.update({"bindingBefore": snapshot, "providerKey": provider_key, "container": container})
+        try:
+            control = ScriptedControl(start_scripted_container(
+                container, container_network(DEFAULT_HARNESS_CONTAINER), str(PROVIDER_PATH)))
+            if not wait_http(f"{control.url()}/control/stats", 30):
+                raise RealstackError("脚本化模型未就绪")
+            gateway.call("POST", "/api/ai/v1/admin/model-providers", admin.token,
+                         json=scripted_provider_payload(provider_key, f"http://{container}:8000/v1"))
+            gateway.call("PUT", "/api/ai/v1/admin/model-providers/logical/agent_main", admin.token, json=scripted_binding(provider_key))
+            for group in groups:
+                control.reset()
+                before_id = latest_agent_run_id(gateway.mysql_container)
+                log_path = report_path.with_name(f"{report_path.stem}-{group}.log")
+                code = run_playwright(group, playwright_env(group, base_url, os.environ.get("E2E_ES_URL", "http://localhost:9200")), log_path)
+                outcome: dict[str, Any] = {"playwrightPassed": code == 0, "exitCode": code, "log": str(log_path)}
+                if group == "process":
+                    outcome["reasoningPassthrough"] = check_passthrough(control.requests())
+                outcome["agentRuns"] = check_agent_runs(
+                    agent_runs_since(gateway.mysql_container, provider_key, before_id),
+                    GROUPS[group].get("expectedRuns"),
+                )
+                report["groups"][group] = outcome
+        except Exception as error:  # noqa: BLE001 - 任何失败都必须走恢复
+            report["error"] = f"{type(error).__name__}: {str(error)[:300]}"
+        finally:
+            report["restore"] = restore(gateway, admin, snapshot, provider_key, container)
+            if restore_succeeded(report["restore"]):
+                binding_path.unlink(missing_ok=True)
+    except Exception as error:  # noqa: BLE001 - 准备阶段的失败也记入报告并照样释放超管
         report["error"] = f"{type(error).__name__}: {str(error)[:300]}"
     finally:
-        report["restore"] = restore(gateway, admin, snapshot, provider_key, container)
-        binding_path.unlink(missing_ok=True)
-        restore_ok = report["restore"].get("agentMainRestored") is True and report["restore"].get("providerDeleted") is True
+        release_outcome: dict = {}
+        if admin is not None:
+            record = {"username": admin.username, "user_id": admin.user_id}
+            try:
+                release_outcome = release_temp_admin(gateway, state_path, state, record, account=admin)
+            except Exception as error:  # noqa: BLE001
+                release_outcome = {"username": admin.username,
+                                   "error": f"{type(error).__name__}: {str(error)[:200]}"}
+        report["adminRelease"] = release_outcome
         group_ok = bool(report["groups"]) and all(
             item.get("playwrightPassed") and item.get("reasoningPassthrough", {"passed": True}).get("passed")
             and item.get("agentRuns", {"passed": True}).get("passed")
             for item in report["groups"].values())
-        report["passed"] = "error" not in report and restore_ok and group_ok
+        report["passed"] = ("error" not in report and restore_succeeded(report.get("restore") or {})
+                            and admin_released(release_outcome) and group_ok)
         report_path.parent.mkdir(parents=True, exist_ok=True)
         report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     print(json.dumps({"passed": report["passed"], "error": report.get("error"),
@@ -191,22 +237,8 @@ def execute(gateway: Gateway, state_path: Path, report_path: Path, groups: list[
 
 
 def cleanup(gateway: Gateway, state_path: Path) -> int:
-    """按残留的绑定备份恢复 agent_main、删除临时供应商与容器。"""
-    binding_path = state_path.with_suffix(".e2e-binding.json")
-    if not binding_path.exists():
-        print(json.dumps({"bindingFile": "none"}))
-        return 0
-    state = json.loads(state_path.read_text(encoding="utf-8"))
-    admin_saved = state.get("accounts", {}).get("admin")
-    if admin_saved is None:
-        raise RealstackError("状态文件里没有超管账号，无法恢复 agent_main 绑定")
-    saved = json.loads(binding_path.read_text(encoding="utf-8"))
-    admin = gateway.login(Account(admin_saved["username"], admin_saved["password"], admin_saved["nickname"],
-                                   admin_saved["user_id"]))
-    outcome = restore(gateway, admin, saved["snapshot"], saved["providerKey"], saved["container"])
-    binding_path.unlink(missing_ok=True)
-    print(json.dumps(outcome, ensure_ascii=False))
-    return 0
+    """按残留的绑定备份补恢复并释放未清完的临时超管账号。"""
+    return recover(gateway, state_path, state_path.with_suffix(".e2e-binding.json"))
 
 
 def main() -> int:

@@ -32,12 +32,13 @@ def summarize_stream(chunks: list[ModelChunk]) -> dict[str, Any]:
     """
     reasoning_chars = sum(len(chunk.reasoning_delta or "") for chunk in chunks)
     text_chars = sum(len(chunk.text_delta or "") for chunk in chunks)
+    full_text = "".join(chunk.text_delta or "" for chunk in chunks)
     usage = next((chunk.usage for chunk in reversed(chunks) if chunk.usage), None)
     return {
         "reasoningChars": reasoning_chars,
         "reasoningDeltas": sum(1 for chunk in chunks if chunk.reasoning_delta),
         "textChars": text_chars,
-        "thinkTagInText": any("<think>" in (chunk.text_delta or "") for chunk in chunks),
+        "thinkTagInText": "<think>" in full_text,
         "usage": usage.model_dump(mode="json", by_alias=True) if usage else None,
         "emitsReasoning": reasoning_chars > 0,
     }

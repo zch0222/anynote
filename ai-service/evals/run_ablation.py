@@ -76,25 +76,38 @@ def parse_variant(text: str) -> tuple[str, Any]:
 def summarize_details(details: list[dict]) -> dict[str, Any]:
     """按逐题结果计算前十召回率、首个期望证据的倒数排名均值与逐题命中。
 
+    只有 expected 非空的题参与召回率与 MRR；返回键先去重再截前十；报错的题记未命中且倒数排名为 0。
+
     :param details: run_retrieval 报告里的逐题结果
-    :return: 指标字典
+    :return: 指标字典，另含计数题命中 countHits 与报错题 errors
     """
-    if not details:
-        return {"cases": 0, "recallAt10": 0.0, "mrr": 0.0, "hits": {}}
     hits: dict[str, bool] = {}
+    count_hits: dict[str, bool] = {}
+    errors: list[str] = []
     reciprocal: list[float] = []
+    participating = 0
     for item in details:
         expected = item.get("expected") or []
-        returned = item.get("returned") or []
-        hit = all(key in returned for key in expected)
+        error = item.get("error")
+        if error:
+            errors.append(item["case_id"])
+        if item.get("expected_count") is not None:
+            count_hits[item["case_id"]] = not error and item.get("count") == item.get("expected_count")
+        if not expected:
+            continue
+        participating += 1
+        top = list(dict.fromkeys(item.get("returned") or []))[:run_retrieval.TOP_K]
+        hit = not error and all(key in top for key in expected)
         hits[item["case_id"]] = hit
-        ranks = [returned.index(key) + 1 for key in expected if key in returned]
-        reciprocal.append(1.0 / min(ranks) if ranks else 0.0)
+        ranks = [top.index(key) + 1 for key in expected if key in top]
+        reciprocal.append(1.0 / min(ranks) if ranks and not error else 0.0)
     return {
-        "cases": len(details),
-        "recallAt10": sum(hits.values()) / len(details),
-        "mrr": sum(reciprocal) / len(details),
+        "cases": participating,
+        "recallAt10": sum(hits.values()) / participating if participating else 0.0,
+        "mrr": sum(reciprocal) / participating if participating else 0.0,
         "hits": hits,
+        "countHits": count_hits,
+        "errors": errors,
     }
 
 
@@ -107,7 +120,11 @@ def decide_default(name: str, baseline: dict, variant: dict) -> dict:
     :return: 是否建议采用、召回率变化、退化的题目与说明
     """
     gain = variant["recallAt10"] - baseline["recallAt10"]
-    regressed = sorted(case_id for case_id, hit in baseline["hits"].items() if hit and not variant["hits"].get(case_id))
+    regressed_hit = {case_id for case_id, hit in baseline.get("hits", {}).items() if hit and not variant.get("hits", {}).get(case_id)}
+    regressed_count = {case_id for case_id, hit in baseline.get("countHits", {}).items()
+                       if hit and not variant.get("countHits", {}).get(case_id)}
+    new_errors = set(variant.get("errors", [])) - set(baseline.get("errors", []))
+    regressed = sorted(regressed_hit | regressed_count | new_errors)
     adopt = gain >= MIN_GAIN - 1e-9 and not regressed and variant.get("leaks", 0) == 0
     if adopt:
         reason = "召回率提升达到门槛，且无题目退化与泄漏"
@@ -146,12 +163,15 @@ def choose_render_scale(samples: list[dict], current: float) -> dict[str, Any]:
     """
     if not samples:
         return {"chosen": None, "changed": False, "reason": "没有样本"}
-    best_similarity = max(sample["similarity"] for sample in samples)
-    best_recall = max(sample["recallAt10"] for sample in samples)
+    clean = [sample for sample in samples if sample.get("leaks", 0) == 0]
+    if not clean:
+        return {"chosen": None, "changed": False, "reason": "没有满足条件的倍率"}
+    best_similarity = max(sample["similarity"] for sample in clean)
+    best_recall = max(sample["recallAt10"] for sample in clean)
     qualified = [
-        sample for sample in samples
-        if sample["similarity"] >= best_similarity - SIMILARITY_TOLERANCE
-        and sample["recallAt10"] >= best_recall and sample.get("leaks", 0) == 0
+        sample for sample in clean
+        if sample["similarity"] >= best_similarity - SIMILARITY_TOLERANCE - 1e-9
+        and sample["recallAt10"] >= best_recall - 1e-9
     ]
     if not qualified:
         return {"chosen": None, "changed": False, "reason": "没有满足条件的倍率",
@@ -325,13 +345,14 @@ async def run_query(seed_path: Path, dataset_path: Path, gateway: str) -> dict[s
         summary["errors"] = report.get("errors", [])
         return summary
 
-    baseline = await measure(None)
+    query_defaults = {name: CURRENT_DEFAULTS[name] for name in QUERY_GRID}
+    baseline = await measure(query_defaults)
     variants: list[dict[str, Any]] = []
     for name, values in QUERY_GRID.items():
         for value in values:
             if value == CURRENT_DEFAULTS[name]:
                 continue
-            measured = await measure({name: value})
+            measured = await measure({**query_defaults, name: value})
             variants.append({**decide_default(name, baseline, {**measured, "value": value}), "metrics": {
                 key: measured[key] for key in ("recallAt10", "mrr", "leaks")}})
     return {"baseline": baseline, "variants": variants}

@@ -309,7 +309,7 @@ def plan_turn(prompt: ScriptedPrompt | None, messages: list[dict], attempt: int)
 
     if marker == "M168READ":
         if turn == 0:
-            return Turn(tool=("kb_read", read_args(prompt, 0)))
+            return Turn(tool=("kb_read", read_args(prompt, int(prompt.params.get("offset", 0)))))
         content = str(payload.get("content") or "")
         return Turn(text_parts=(f"正文开头：{content[:40]}\n正文结尾：{content[-40:]}[1]",))
 
@@ -321,7 +321,7 @@ def plan_turn(prompt: ScriptedPrompt | None, messages: list[dict], attempt: int)
 
     if marker == "M168RESUME":
         if turn == 0:
-            return Turn(tool=("kb_read", read_args(prompt, 0)))
+            return Turn(tool=("kb_read", read_args(prompt, int(prompt.params.get("offset", 0)))))
         next_offset = resume_offset(payload)
         if next_offset is not None and turn < RESUME_MAX_READS:
             return Turn(tool=("kb_read", read_args(prompt, next_offset, payload)))

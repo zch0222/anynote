@@ -25,14 +25,30 @@ from harness.action.plane import ActionPlane, FatalActionError
 from harness.action.registry import ToolRegistry
 from harness.models import AgentDefinition, RunContext, RunRequest, RunScope, ToolCall
 from indexing.es_store import build_es_client
+from models.catalog import ModelCatalogSnapshot
 from models.openai_compatible import OpenAICompatibleAdapter
 from retrieval.index_reader import KnowledgeIndexReader
 from retrieval.search import HybridSearcher
 from retrieval.session import RetrievalSessionStore
+from retrieval.settings import RetrievalSettings
 from tools.knowledge import KNOWLEDGE_TOOL_NAMES, register_knowledge_tools
 from tools.knowledge.common import KnowledgeToolContext
 
 TOP_K = 10
+
+
+def override_retrieval(snapshot: ModelCatalogSnapshot, overrides: dict[str, Any]) -> ModelCatalogSnapshot:
+    """把检索参数覆盖经字段与取值校验合入快照副本。
+
+    :param snapshot: 模型目录快照
+    :param overrides: 检索参数覆盖；键必须是 RetrievalSettings 的字段名，拼错、驼峰或越界抛错
+    :return: 合入覆盖后的快照副本
+    """
+    unknown = sorted(key for key in overrides if key not in RetrievalSettings.model_fields)
+    if unknown:
+        raise ValueError(f"未知的检索参数：{', '.join(unknown)}")
+    retrieval = RetrievalSettings.model_validate({**snapshot.retrieval.model_dump(), **overrides})
+    return snapshot.model_copy(update={"retrieval": retrieval})
 
 
 def _resolve_ref(key: str, refs: dict[str, str]) -> str:
@@ -156,9 +172,7 @@ async def run(
     ref_to_key = {ref: key for key, ref in seed["refs"].items()}
     snapshot = await ModelProviderClient(settings).snapshot()
     if retrieval_overrides:
-        snapshot = snapshot.model_copy(
-            update={"retrieval": snapshot.retrieval.model_copy(update=retrieval_overrides)}
-        )
+        snapshot = override_retrieval(snapshot, retrieval_overrides)
     es = build_es_client(settings, IndexerRuntimeSettings())
     store = RetrievalSessionStore(KnowledgeClient(settings), KnowledgeIndexReader(es))
     registry = ToolRegistry()

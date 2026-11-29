@@ -6,13 +6,15 @@
     python -m evals.run_realstack_checks --state <state.json> --report <report.json> --command cleanup
 
 流程：准备临时账号与知识库 → 启动脚本化模型容器 → 临时注册供应商并把 agent_main 指向它（推理格式 reasoning_content、
-回传 original）→ 逐项核对 → 无论成败都按备份恢复 agent_main、删除临时供应商与容器。cleanup 另外删除临时超管账号。
+回传 original）→ 逐项核对 → 无论成败都按备份恢复 agent_main、删除临时供应商与容器。每次运行创建一次性临时超管，
+登出并清除其 Redis 令牌后删除账号；cleanup 按残留备份补恢复并释放未清完的临时超管。
 
 @author 称霸幼儿园
 """
 
 import argparse
 import json
+import os
 import secrets
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -36,7 +38,11 @@ from evals.realstack import (
     delete_account,
     envelopes_text,
     promote_admin,
+    purge_tokens,
     remove_container,
+    require_int,
+    require_temp_container,
+    require_temp_provider_key,
     restore_body,
     run_envelopes,
     sql,
@@ -64,7 +70,9 @@ SETTLE_WAIT_S = 10
 # 核对用知识库的成员关系：（知识库键, 角色, 权限值）。权限值 1 为可管理，2 为可编辑，3 为可阅读
 EXPECTED_MEMBERS = (("a", "alice", 1), ("a", "bob", 2), ("a", "admin", 3), ("b", "bob", 1), ("b", "alice", 2))
 ABORT_TEXT_MARK = "断流后的"
+ABORT_TEXT_MARKER = "M176ABORTTEXT"
 ABORT_REASONING_ANSWER = "思考中断后重试完成的正文。"
+ADMIN_PREFIX = "m168adm"
 
 
 def leaked(text: str, needles: list[str]) -> list[str]:
@@ -133,8 +141,10 @@ def check_unreadable_reference(envelopes: list[dict], detail: dict, admin_detail
         {"type": item.get("type"), "name": item.get("name"), "status": item.get("status"), "target": item.get("target")}
         for item in ((admin_detail.get("process") or {}).get("items") or [])
     ]
+    admin_failed_read = any(
+        row["type"] == "tool" and row["name"] == "kb_read" and row["status"] == "FAILED" for row in admin_rows)
     return {
-        "passed": not leaks and bool(tool_rows) and all(row["status"] == "FAILED" for row in tool_rows),
+        "passed": not leaks and bool(tool_rows) and all(row["status"] == "FAILED" for row in tool_rows) and admin_failed_read,
         "leaks": leaks,
         "outcome": finished(envelopes).get("outcome"),
         "userToolRows": tool_rows,
@@ -205,27 +215,57 @@ def check_admin_only(codes: list[str]) -> dict:
 
 
 def check_concurrency(streams: dict[str, list[dict]], records: list[dict]) -> dict:
-    """核对两个账号同时提问时各自只收到带自己标记的内容，模型侧每次请求也只带回一个账号的思考。"""
+    """核对两个账号同时提问时各自只收到带自己标记的内容，模型侧每次请求只带回且至少带回一条自己的思考。"""
     markers = {name: f"M176USER{index}" for index, name in enumerate(streams, start=1)}
     crossed = {
         name: [marker for other, marker in markers.items() if other != name and marker in envelopes_text(envelopes)]
         for name, envelopes in streams.items()
     }
-    reasoning = [entry for record in records for entry in (record.get("assistantReasoning") or []) if entry]
-    mixed = [entry for entry in reasoning if sum(marker in entry for marker in markers.values()) > 1]
+    missing_own = [name for name, envelopes in streams.items() if markers[name] not in envelopes_text(envelopes)]
+    mixed = 0
+    carried = {name: 0 for name in streams}
+    owners = {marker: name for name, marker in markers.items()}
+    for record in records:
+        own = record.get("marker")
+        if own not in owners:
+            continue
+        others = [marker for marker in markers.values() if marker != own]
+        for entry in (record.get("assistantReasoning") or []):
+            if not entry:
+                continue
+            if own not in entry or any(marker in entry for marker in others):
+                mixed += 1
+            else:
+                carried[owners[own]] += 1
     answered = {name: finished(envelopes).get("outcome") for name, envelopes in streams.items()}
-    return {"passed": not any(crossed.values()) and not mixed and all(value == "ANSWERED" for value in answered.values()),
-            "crossedMarkers": crossed, "mixedReasoningRequests": len(mixed), "outcomes": answered}
+    passed = (not any(crossed.values()) and not missing_own and mixed == 0
+              and all(count > 0 for count in carried.values())
+              and all(value == "ANSWERED" for value in answered.values()))
+    return {"passed": passed, "crossedMarkers": crossed, "missingOwnMarker": missing_own,
+            "mixedReasoningRequests": mixed, "carriedReasoning": carried, "outcomes": answered}
 
 
-def check_abort_text(envelopes: list[dict], detail: dict) -> dict:
-    """核对正文阶段断流：不重试，已收到的正文只出现一次。"""
+def check_abort_text(envelopes: list[dict], detail: dict, records: list[dict], stats: dict) -> dict:
+    """核对正文阶段断流：供应商恰好收到一次该标记请求并记录一次断流，不重试，运行以 FAILED 收尾，正文不重复。
+
+    :param envelopes: 运行事件信封
+    :param detail: 会话详情
+    :param records: 脚本化模型的请求摘要列表
+    :param stats: 脚本化模型的计数字典
+    :return: 核对结果
+    """
     content = assistant_message(detail).get("content") or ""
     streamed = streamed_text(envelopes)
     retries = events_of_type(envelopes, "model.retry")
-    return {"passed": not retries and content.count(ABORT_TEXT_MARK) <= 1 and streamed.count(ABORT_TEXT_MARK) <= 1,
+    marker_requests = sum(1 for record in records if record.get("marker") == ABORT_TEXT_MARKER)
+    aborts = stats.get("aborts")
+    passed = (not retries and marker_requests == 1 and aborts == 1
+              and finished(envelopes).get("outcome") == "FAILED"
+              and content.count(ABORT_TEXT_MARK) <= 1 and streamed.count(ABORT_TEXT_MARK) <= 1)
+    return {"passed": passed,
             "retryEvents": len(retries), "storedContent": content, "streamedText": streamed,
-            "outcome": finished(envelopes).get("outcome"), "state": finished(envelopes).get("state")}
+            "outcome": finished(envelopes).get("outcome"), "state": finished(envelopes).get("state"),
+            "providerRequests": marker_requests, "aborts": aborts}
 
 
 def check_abort_reasoning(envelopes: list[dict], detail: dict) -> dict:
@@ -258,6 +298,10 @@ class ScriptedControl:
         """返回脚本化模型记录的请求摘要。"""
         return httpx.get(f"{self._base}/control/requests", timeout=10).json()
 
+    def stats(self) -> dict:
+        """返回脚本化模型的计数。"""
+        return httpx.get(f"{self._base}/control/stats", timeout=10).json()
+
     def reset(self) -> None:
         """清空脚本化模型的请求记录。"""
         httpx.post(f"{self._base}/control/reset", timeout=10).raise_for_status()
@@ -270,12 +314,85 @@ def asdict_account(account: Account) -> dict:
 
 
 def save_state(state_path: Path, state: dict) -> None:
-    """写出状态文件，不保存访问令牌。"""
+    """写出状态文件，不保存访问令牌，并把文件权限设为 0o600。"""
     trimmed = json.loads(json.dumps(state, ensure_ascii=False))
     for account in trimmed.get("accounts", {}).values():
         account.pop("token", None)
     state_path.parent.mkdir(parents=True, exist_ok=True)
     state_path.write_text(json.dumps(trimmed, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.chmod(state_path, 0o600)
+
+
+def load_state(state_path: Path) -> dict:
+    """读取状态文件；不存在时返回空的账号、知识库与笔记结构。
+
+    :param state_path: 状态文件路径
+    :return: 状态字典
+    """
+    if state_path.exists():
+        return json.loads(state_path.read_text(encoding="utf-8"))
+    return {"accounts": {}, "kb": {}, "notes": {}}
+
+
+def create_temp_admin(gateway: Gateway, state_path: Path, state: dict) -> Account:
+    """注册一次性临时超管：先把不含密码的用户名与标识记入 pendingAdmins 并落盘，再提升角色并重新登录。
+
+    :param gateway: 网关客户端
+    :param state_path: 状态文件路径
+    :param state: 进程内唯一的状态字典，就地修改
+    :return: 已登录的超管账号；密码只留在内存中的账号对象里
+    """
+    account = gateway.register(ADMIN_PREFIX)
+    state.setdefault("pendingAdmins", []).append({"username": account.username, "user_id": account.user_id})
+    save_state(state_path, state)
+    promote_admin(gateway.mysql_container, account.user_id)
+    return gateway.login(account)
+
+
+def release_temp_admin(gateway: Gateway, state_path: Path, state: dict, record: dict, account: Account | None = None) -> dict:
+    """释放一个临时超管：登出、清除 Redis 令牌，仅在令牌清零后删除账号并从 pendingAdmins 移除。
+
+    :param gateway: 网关客户端
+    :param state_path: 状态文件路径
+    :param state: 进程内唯一的状态字典，就地修改
+    :param record: pendingAdmins 里的记录，含 username 与 user_id
+    :param account: 可选的内存中账号对象，提供时先登出
+    :return: 逐步结果字典
+    """
+    outcome: dict[str, Any] = {"username": record["username"]}
+    if account is not None:
+        try:
+            gateway.logout(account)
+        except Exception as error:  # noqa: BLE001 - 登出失败不阻断令牌清理
+            outcome["logoutError"] = f"{type(error).__name__}: {str(error)[:200]}"
+    remaining: int | None = None
+    try:
+        remaining = purge_tokens(gateway.redis_container, record["username"])
+        outcome["tokensRemaining"] = remaining
+    except Exception as error:  # noqa: BLE001
+        outcome["tokenPurgeError"] = f"{type(error).__name__}: {str(error)[:200]}"
+    if remaining == 0:
+        try:
+            delete_account(gateway.mysql_container, record["user_id"], record["username"])
+            outcome["accountDeleted"] = True
+        except Exception as error:  # noqa: BLE001
+            outcome["accountDeleteError"] = f"{type(error).__name__}: {str(error)[:200]}"
+    if outcome.get("accountDeleted") is True:
+        state["pendingAdmins"] = [
+            item for item in (state.get("pendingAdmins") or [])
+            if not (item.get("username") == record["username"] and item.get("user_id") == record["user_id"])
+        ]
+        save_state(state_path, state)
+    return outcome
+
+
+def admin_released(outcome: dict) -> bool:
+    """判断临时超管是否已完全释放：令牌清零且账号已删除。
+
+    :param outcome: release_temp_admin 的结果字典
+    :return: 完全释放时为 True
+    """
+    return outcome.get("tokensRemaining") == 0 and outcome.get("accountDeleted") is True
 
 
 def account_of(state: dict, role: str, gateway: Gateway) -> Account:
@@ -304,35 +421,33 @@ def wait_indexed(refs: list[str]) -> bool:
     return False
 
 
-def ensure_accounts(gateway: Gateway, state_path: Path) -> dict:
-    """读取或创建核对用的三个账号（超管、alice、bob），超管在首次登录前提升角色。
+def ensure_accounts(gateway: Gateway, state_path: Path, state: dict) -> dict:
+    """读取或创建核对用的两个普通账号（alice、bob），就地修改传入的状态字典并保存。
 
     :param gateway: 网关客户端
     :param state_path: 状态文件路径
-    :return: 状态字典
+    :param state: 进程内唯一的状态字典
+    :return: 同一状态字典
     """
-    state: dict[str, Any] = json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else {
-        "accounts": {}, "kb": {}, "notes": {}}
-    for role, prefix in (("admin", "m168adm"), ("alice", "m168a"), ("bob", "m168bob")):
+    for role, prefix in (("alice", "m168a"), ("bob", "m168bob")):
         if role in state["accounts"]:
             continue
         account = gateway.register(prefix)
-        if role == "admin":
-            promote_admin(gateway.mysql_container, account.user_id)
-            account = gateway.login(account)
         state["accounts"][role] = asdict_account(account)
     save_state(state_path, state)
     return state
 
 
-def prepare(gateway: Gateway, state_path: Path) -> dict:
+def prepare(gateway: Gateway, state_path: Path, state: dict, admin: Account) -> dict:
     """读取或创建核对用的账号、知识库与笔记，并等待笔记进入检索索引。
 
     :param gateway: 网关客户端
     :param state_path: 状态文件路径
-    :return: 状态字典
+    :param state: 进程内唯一的状态字典，就地修改
+    :param admin: 本次运行的一次性超管账号
+    :return: 同一状态字典
     """
-    state = ensure_accounts(gateway, state_path)
+    state = ensure_accounts(gateway, state_path, state)
     alice = account_of(state, "alice", gateway)
     bob = account_of(state, "bob", gateway)
     if not state["kb"]:
@@ -342,7 +457,7 @@ def prepare(gateway: Gateway, state_path: Path) -> dict:
         state["kb"]["b"] = int(gateway.call("POST", "/api/note/bases", bob.token,
                                             json={"name": f"M168B-{secrets.token_hex(3)}", **base})["id"])
         save_state(state_path, state)
-    ensure_members(gateway, state)
+    ensure_members(gateway, state, admin.user_id)
     if not state["notes"]:
         specs = (
             ("aPrivate", alice, state["kb"]["a"], A_PRIVATE_TITLE, f"# 暗号\n我和朋友约定的暗号是 {A_PRIVATE_SECRET}。"),
@@ -359,17 +474,21 @@ def prepare(gateway: Gateway, state_path: Path) -> dict:
     return state
 
 
-def ensure_members(gateway: Gateway, state: dict) -> int:
+def ensure_members(gateway: Gateway, state: dict, admin_id: int) -> int:
     """补齐核对用知识库的成员关系，返回补写的行数。
 
     成员关系直接按行写入：公开的移除成员接口会删掉该用户的全部成员关系，不能用它维护测试数据。
 
     :param gateway: 网关客户端
     :param state: 状态字典
+    :param admin_id: 本次一次性超管的用户标识
     :return: 补写的行数
     """
-    user_ids = {role: state["accounts"][role]["user_id"] for role in ("admin", "alice", "bob")}
-    wanted = {(state["kb"][kb_key], user_ids[role]): permissions for kb_key, role, permissions in EXPECTED_MEMBERS}
+    user_ids = {"admin": require_int("user_id", admin_id)}
+    for role in ("alice", "bob"):
+        user_ids[role] = require_int("user_id", state["accounts"][role]["user_id"])
+    wanted = {(require_int("kb_id", state["kb"][kb_key]), user_ids[role]): require_int("permissions", permissions)
+              for kb_key, role, permissions in EXPECTED_MEMBERS}
     placeholders = ",".join(str(user_id) for user_id in user_ids.values())
     existing = sql(gateway.mysql_container,
                    f"SELECT CONCAT(knowledge_base_id, ':', user_id) FROM n_user_knowledge_base "
@@ -392,7 +511,8 @@ def revoke_membership(gateway: Gateway, user_id: int, kb_id: int) -> None:
     :param kb_id: 知识库标识
     """
     sql(gateway.mysql_container,
-       f"DELETE FROM n_user_knowledge_base WHERE user_id={user_id} AND knowledge_base_id={kb_id};")
+       f"DELETE FROM n_user_knowledge_base WHERE user_id={require_int('user_id', user_id)} "
+       f"AND knowledge_base_id={require_int('kb_id', kb_id)};")
 
 
 def settled_conversation(gateway: Gateway, token: str, conversation_id: int) -> dict:
@@ -445,9 +565,8 @@ def run_id_of(envelopes: list[dict]) -> str:
     raise RealstackError("运行没有返回 run.started")
 
 
-def run_checks(gateway: Gateway, control: ScriptedControl, state: dict) -> dict[str, dict]:
+def run_checks(gateway: Gateway, control: ScriptedControl, state: dict, admin: Account) -> dict[str, dict]:
     """逐项执行核对，单项异常只记入该项结果。"""
-    admin = account_of(state, "admin", gateway)
     alice = account_of(state, "alice", gateway)
     bob = account_of(state, "bob", gateway)
     kb_a, kb_b = state["kb"]["a"], state["kb"]["b"]
@@ -521,8 +640,9 @@ def run_checks(gateway: Gateway, control: ScriptedControl, state: dict) -> dict[
 
     def abort_text() -> dict:
         control.reset()
-        envelopes = run_as(gateway, alice, "M176ABORTTEXT 请回答")
-        return check_abort_text(envelopes, settled_conversation(gateway, alice.token, conversation_of(envelopes)))
+        envelopes = run_as(gateway, alice, f"{ABORT_TEXT_MARKER} 请回答")
+        return check_abort_text(envelopes, settled_conversation(gateway, alice.token, conversation_of(envelopes)),
+                                control.requests(), control.stats())
 
     def abort_reasoning() -> dict:
         control.reset()
@@ -543,23 +663,33 @@ def run_checks(gateway: Gateway, control: ScriptedControl, state: dict) -> dict[
 
 
 def restore(gateway: Gateway, admin: Account, snapshot: dict, provider_key: str, container: str) -> dict:
-    """恢复 agent_main 绑定、删除临时供应商并移除容器，逐步记录结果。"""
+    """恢复 agent_main 绑定、删除临时供应商并移除容器，逐步记录结果。
+
+    先重新登录刷新令牌；仅在绑定恢复比对一致后才删除临时供应商，容器始终移除。
+    """
     outcome: dict[str, Any] = {}
+    try:
+        gateway.login(admin)
+    except Exception as error:  # noqa: BLE001 - 登录失败也用现有令牌继续尝试恢复
+        outcome["loginError"] = f"{type(error).__name__}: {str(error)[:200]}"
     try:
         gateway.call("PUT", "/api/ai/v1/admin/model-providers/logical/agent_main", admin.token, json=restore_body(snapshot))
         current = gateway.call("GET", "/api/ai/v1/admin/model-providers/logical/agent_main", admin.token)
         outcome["agentMainRestored"] = binding_matches(current, snapshot)
     except Exception as error:  # noqa: BLE001 - 恢复失败也要继续清理
         outcome["agentMainRestoreError"] = f"{type(error).__name__}: {str(error)[:200]}"
-    try:
-        gateway.call("DELETE", f"/api/ai/v1/admin/model-providers/{provider_key}", admin.token)
-    except Exception as error:  # noqa: BLE001
-        outcome["providerDeleteError"] = f"{type(error).__name__}: {str(error)[:200]}"
-    try:
-        keys = [item.get("providerKey") for item in gateway.call("GET", "/api/ai/v1/admin/model-providers", admin.token)]
-        outcome["providerDeleted"] = provider_key not in keys
-    except Exception as error:  # noqa: BLE001
-        outcome["providerListError"] = f"{type(error).__name__}: {str(error)[:200]}"
+    if outcome.get("agentMainRestored") is True:
+        try:
+            gateway.call("DELETE", f"/api/ai/v1/admin/model-providers/{provider_key}", admin.token)
+        except Exception as error:  # noqa: BLE001
+            outcome["providerDeleteError"] = f"{type(error).__name__}: {str(error)[:200]}"
+        try:
+            keys = [item.get("providerKey") for item in gateway.call("GET", "/api/ai/v1/admin/model-providers", admin.token)]
+            outcome["providerDeleted"] = provider_key not in keys
+        except Exception as error:  # noqa: BLE001
+            outcome["providerListError"] = f"{type(error).__name__}: {str(error)[:200]}"
+    else:
+        outcome["providerDeleteSkipped"] = True
     try:
         outcome["containerRemoved"] = remove_container(container)
     except Exception as error:  # noqa: BLE001
@@ -567,70 +697,127 @@ def restore(gateway: Gateway, admin: Account, snapshot: dict, provider_key: str,
     return outcome
 
 
+def restore_succeeded(outcome: dict) -> bool:
+    """判断恢复是否全部成功：绑定比对一致、供应商已删除且容器移除无错误。
+
+    :param outcome: restore 的结果字典
+    :return: 全部成功时为 True
+    """
+    return (outcome.get("agentMainRestored") is True and outcome.get("providerDeleted") is True
+            and "containerRemoveError" not in outcome)
+
+
 def execute(gateway: Gateway, state_path: Path, report_path: Path) -> int:
-    """准备数据、切换绑定、执行核对并恢复。"""
-    state = prepare(gateway, state_path)
-    admin = account_of(state, "admin", gateway)
+    """准备数据、切换绑定、执行核对并恢复；任何路径都释放一次性临时超管。"""
     binding_path = state_path.with_suffix(".binding.json")
-    container = f"anynote-m168-scripted-{secrets.token_hex(3)}"
-    provider_key = f"m168-scripted-{secrets.token_hex(4)}"
-    snapshot = binding_snapshot(gateway.call("GET", "/api/ai/v1/admin/model-providers/logical/agent_main", admin.token))
-    binding_path.write_text(json.dumps({"snapshot": snapshot, "providerKey": provider_key, "container": container},
-                                       ensure_ascii=False, indent=2), encoding="utf-8")
-    # 逐模型记录取自切换绑定之前的真实配置
-    logical_models = [gateway.call("GET", f"/api/ai/v1/admin/model-providers/logical/{name}", admin.token)
-                      for name in LOGICAL_NAMES]
-    report: dict[str, Any] = {"bindingBefore": snapshot, "providerKey": provider_key, "container": container,
-                              "logicalModels": {item["logicalName"]: {key: item.get(key) for key in BINDING_FIELDS}
-                                                for item in logical_models},
-                              "modelSnapshot": gateway.model_snapshot_meta()}
+    if binding_path.exists():
+        raise RealstackError(f"发现未恢复的绑定备份 {binding_path}，请先执行 --command cleanup")
+    state = load_state(state_path)
+    report: dict[str, Any] = {}
+    admin: Account | None = None
     try:
-        control = ScriptedControl(start_scripted_container(
-            container, container_network(DEFAULT_HARNESS_CONTAINER), str(PROVIDER_PATH)))
-        if not wait_http(f"{control.url()}/control/stats", 30):
-            raise RealstackError("脚本化模型未就绪")
-        gateway.call("POST", "/api/ai/v1/admin/model-providers", admin.token,
-                     json=scripted_provider_payload(provider_key, f"http://{container}:8000/v1"))
-        gateway.call("PUT", "/api/ai/v1/admin/model-providers/logical/agent_main", admin.token, json=scripted_binding(provider_key))
-        report["checks"] = run_checks(gateway, control, state)
-    except Exception as error:  # noqa: BLE001 - 任何失败都必须走恢复
+        admin = create_temp_admin(gateway, state_path, state)
+        state = prepare(gateway, state_path, state, admin)
+        container = f"anynote-m168-scripted-{secrets.token_hex(3)}"
+        provider_key = f"m168-scripted-{secrets.token_hex(4)}"
+        snapshot = binding_snapshot(gateway.call("GET", "/api/ai/v1/admin/model-providers/logical/agent_main", admin.token))
+        binding_path.write_text(json.dumps({"snapshot": snapshot, "providerKey": provider_key, "container": container},
+                                           ensure_ascii=False, indent=2), encoding="utf-8")
+        # 逐模型记录取自切换绑定之前的真实配置
+        logical_models = [gateway.call("GET", f"/api/ai/v1/admin/model-providers/logical/{name}", admin.token)
+                          for name in LOGICAL_NAMES]
+        report.update({"bindingBefore": snapshot, "providerKey": provider_key, "container": container,
+                       "logicalModels": {item["logicalName"]: {key: item.get(key) for key in BINDING_FIELDS}
+                                         for item in logical_models},
+                       "modelSnapshot": gateway.model_snapshot_meta()})
+        try:
+            control = ScriptedControl(start_scripted_container(
+                container, container_network(DEFAULT_HARNESS_CONTAINER), str(PROVIDER_PATH)))
+            if not wait_http(f"{control.url()}/control/stats", 30):
+                raise RealstackError("脚本化模型未就绪")
+            gateway.call("POST", "/api/ai/v1/admin/model-providers", admin.token,
+                         json=scripted_provider_payload(provider_key, f"http://{container}:8000/v1"))
+            gateway.call("PUT", "/api/ai/v1/admin/model-providers/logical/agent_main", admin.token, json=scripted_binding(provider_key))
+            report["checks"] = run_checks(gateway, control, state, admin)
+        except Exception as error:  # noqa: BLE001 - 任何失败都必须走恢复
+            report["error"] = f"{type(error).__name__}: {str(error)[:300]}"
+        finally:
+            report["restore"] = restore(gateway, admin, snapshot, provider_key, container)
+            if restore_succeeded(report["restore"]):
+                binding_path.unlink(missing_ok=True)
+    except Exception as error:  # noqa: BLE001 - 准备阶段的失败也记入报告并照样释放超管
         report["error"] = f"{type(error).__name__}: {str(error)[:300]}"
     finally:
-        report["restore"] = restore(gateway, admin, snapshot, provider_key, container)
-        binding_path.unlink(missing_ok=True)
+        release_outcome: dict = {}
+        if admin is not None:
+            record = {"username": admin.username, "user_id": admin.user_id}
+            try:
+                release_outcome = release_temp_admin(gateway, state_path, state, record, account=admin)
+            except Exception as error:  # noqa: BLE001
+                release_outcome = {"username": admin.username,
+                                   "error": f"{type(error).__name__}: {str(error)[:200]}"}
+        report["adminRelease"] = release_outcome
         checks = report.get("checks") or {}
-        restore_ok = report["restore"].get("agentMainRestored") is True and report["restore"].get("providerDeleted") is True
-        report["passed"] = ("error" not in report and bool(checks) and restore_ok
+        report["passed"] = ("error" not in report and bool(checks)
+                            and restore_succeeded(report.get("restore") or {})
+                            and admin_released(release_outcome)
                             and all(item.get("passed") for item in checks.values()))
         report_path.parent.mkdir(parents=True, exist_ok=True)
         report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     print(json.dumps({"passed": report["passed"], "error": report.get("error"),
                       "checks": {name: item.get("passed") for name, item in (report.get("checks") or {}).items()},
-                      "restore": report.get("restore")}, ensure_ascii=False))
+                      "restore": report.get("restore"), "adminRelease": report.get("adminRelease")}, ensure_ascii=False))
     return 0 if report["passed"] else 1
 
 
-def cleanup(gateway: Gateway, state_path: Path) -> int:
-    """按残留的绑定备份恢复 agent_main、删除临时供应商与容器，并删除临时超管账号。"""
-    binding_path = state_path.with_suffix(".binding.json")
-    state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else {"accounts": {}}
-    admin_saved = state.get("accounts", {}).get("admin")
+def recover(gateway: Gateway, state_path: Path, binding_path: Path) -> int:
+    """按残留的绑定备份补恢复 agent_main、删除临时供应商与容器，并释放全部未清完的临时超管。
+
+    :param gateway: 网关客户端
+    :param state_path: 状态文件路径
+    :param binding_path: 绑定备份文件路径
+    :return: 全部成功为 0，任何一步失败为 1
+    """
+    state = load_state(state_path)
     outcome: dict[str, Any] = {}
+    failed = False
     if binding_path.exists():
-        if admin_saved is None:
-            raise RealstackError("状态文件里没有超管账号，无法恢复 agent_main 绑定")
         saved = json.loads(binding_path.read_text(encoding="utf-8"))
-        admin = gateway.login(Account(admin_saved["username"], admin_saved["password"], admin_saved["nickname"],
-                                      admin_saved["user_id"]))
-        outcome = restore(gateway, admin, saved["snapshot"], saved["providerKey"], saved["container"])
-        binding_path.unlink(missing_ok=True)
-    if admin_saved:
-        delete_account(gateway.mysql_container, admin_saved["user_id"], admin_saved["username"])
-        state["accounts"].pop("admin", None)
-        save_state(state_path, state)
-        outcome["adminAccountDeleted"] = admin_saved["username"]
+        admin: Account | None = None
+        try:
+            require_temp_provider_key(saved["providerKey"])
+            require_temp_container(saved["container"])
+            admin = create_temp_admin(gateway, state_path, state)
+            outcome["restore"] = restore(gateway, admin, saved["snapshot"], saved["providerKey"], saved["container"])
+            if restore_succeeded(outcome["restore"]):
+                binding_path.unlink(missing_ok=True)
+            else:
+                failed = True
+        except Exception as error:  # noqa: BLE001
+            outcome["error"] = f"{type(error).__name__}: {str(error)[:300]}"
+            failed = True
+        finally:
+            if admin is not None:
+                record = {"username": admin.username, "user_id": admin.user_id}
+                release_outcome = release_temp_admin(gateway, state_path, state, record, account=admin)
+                outcome["sessionAdminRelease"] = release_outcome
+                if not admin_released(release_outcome):
+                    failed = True
+    pending_releases: list[dict] = []
+    for record in list(state.get("pendingAdmins") or []):
+        release_outcome = release_temp_admin(gateway, state_path, state, record)
+        pending_releases.append(release_outcome)
+        if not admin_released(release_outcome):
+            failed = True
+    if pending_releases:
+        outcome["pendingAdminReleases"] = pending_releases
     print(json.dumps(outcome, ensure_ascii=False))
-    return 0
+    return 1 if failed else 0
+
+
+def cleanup(gateway: Gateway, state_path: Path) -> int:
+    """按残留的绑定备份补恢复并释放未清完的临时超管账号。"""
+    return recover(gateway, state_path, state_path.with_suffix(".binding.json"))
 
 
 def main() -> int:

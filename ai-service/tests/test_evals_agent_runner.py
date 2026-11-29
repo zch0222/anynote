@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
+import evals.run_agent_eval as runner
 from evals.run_agent_eval import (
     OfflineCorpusEnv,
     aggregate_per_case,
@@ -23,6 +24,7 @@ from evals.run_agent_eval import (
     run_offline_suite,
     run_with_infra_retry,
 )
+from evals.run_retrieval import override_retrieval
 from evals.seed import load_corpus
 from evals.scorer import AgentRunRecord, CaseScore, score_case
 from harness.action.registry import ToolRegistry
@@ -329,6 +331,33 @@ def test_parse_runtime_overrides_and_validation():
         harness_runtime({"model_turns": 0})
 
 
+def test_harness_runtime_rejects_unknown_keys_and_accepts_alias():
+    """拼错的键名抛固定文案的 ValueError，连字符别名与字段名都接受。"""
+    with pytest.raises(ValueError, match="未知的运行参数：visual_read_enabld"):
+        harness_runtime({"visual_read_enabld": True})
+    with pytest.raises(ValueError, match="未知的运行参数"):
+        harness_runtime({"visual_enabled": True})
+    aliased = harness_runtime({"visual-read-enabled": True})
+    assert aliased.visual_read_enabled is True
+    mixed = harness_runtime({"visual-read-enabled": True, "model_turns": 4})
+    assert mixed.visual_read_enabled is True and mixed.model_turns == 4
+
+
+def test_override_retrieval_validates_keys_and_bounds():
+    """检索参数覆盖拒绝拼错键、驼峰键与越界值，合法覆盖经模型校验生成新快照。"""
+    snapshot = default_offline_snapshot()
+    with pytest.raises(ValueError, match="未知的检索参数：rrfK"):
+        override_retrieval(snapshot, {"rrfK": 20})
+    with pytest.raises(ValueError, match="未知的检索参数"):
+        override_retrieval(snapshot, {"rrf_kk": 20})
+    with pytest.raises(ValidationError):
+        override_retrieval(snapshot, {"rrf_k": -5})
+    original_rrf_k = snapshot.retrieval.rrf_k
+    rewritten = override_retrieval(snapshot, {"rrf_k": 20, "read_max_chars": 2000})
+    assert rewritten.retrieval.rrf_k == 20 and rewritten.retrieval.read_max_chars == 2000
+    assert rewritten is not snapshot and snapshot.retrieval.rrf_k == original_rrf_k
+
+
 async def test_run_with_infra_retry_retries_only_infra_failures():
     """只有模型服务不可用与超时触发复跑，其余失败与成功立即返回。"""
     calls: list[int] = []
@@ -456,3 +485,60 @@ async def test_run_live_case_builds_run_id_and_audit_entry():
     keyword_audit = run_audit_entry(keyword_record, keyword_score, "eval-agent-agent-kw-inverted-1")
     assert keyword_audit["toolCalls"][0]["name"] == "kb_search"
     assert keyword_audit["citations"][0]["index"] == 1
+
+
+async def test_run_live_case_applies_read_max_chars_to_snapshot_copy(monkeypatch):
+    """run_live_case 把 read_max_chars 经校验合入快照副本传给 execute_case，原快照不变。"""
+    captured: dict = {}
+
+    async def fake_execute_case(model, registry, store, case, **kwargs):
+        captured["snapshot"] = kwargs["snapshot"]
+        captured["runtime"] = kwargs["runtime"]
+        record = AgentRunRecord(case_id=case["id"], scenario="keyword", persona="alice", input=case["input"])
+        return record, score_case(case, record)
+
+    monkeypatch.setattr(runner, "execute_case", fake_execute_case)
+    snapshot = default_offline_snapshot().model_copy(
+        update={"retrieval": default_offline_snapshot().retrieval.model_copy(update={"read_max_chars": 5000})}
+    )
+    original_read_max_chars = snapshot.retrieval.read_max_chars
+    case = {
+        "id": "agent-long-read-resume", "scenario": "keyword", "persona": "alice",
+        "input": "读完这一节", "runtime_overrides": {"read_max_chars": 2000},
+    }
+    await run_live_case(
+        ScriptedModel([_text(GREETING)]), ToolRegistry(), None, case,
+        snapshot=snapshot, access_token="token", kb_ids={"a": 1}, key_to_ref={},
+    )
+    assert original_read_max_chars == 5000
+    assert captured["snapshot"].retrieval.read_max_chars == 2000
+    assert captured["snapshot"] is not snapshot
+    assert snapshot.retrieval.read_max_chars == original_read_max_chars
+
+
+async def test_run_offline_case_validates_read_max_chars_via_override(monkeypatch):
+    """run_offline_case 的 read_max_chars 覆盖经检索参数校验：越界抛 ValidationError，合法值传入快照副本。"""
+    captured: dict = {}
+
+    async def fake_execute_case(model, registry, store, case, **kwargs):
+        captured["snapshot"] = kwargs["snapshot"]
+        record = AgentRunRecord(case_id=case["id"], scenario="keyword", persona="alice", input=case["input"])
+        return record, score_case(case, record)
+
+    monkeypatch.setattr(runner, "execute_case", fake_execute_case)
+    env = OfflineCorpusEnv.from_corpus(load_corpus(EVALS / "corpus_v2.json"))
+    snapshot = default_offline_snapshot().model_copy(
+        update={"retrieval": default_offline_snapshot().retrieval.model_copy(update={"read_max_chars": 5000})}
+    )
+    case = {
+        "id": "c1", "scenario": "keyword", "persona": "alice",
+        "input": "q", "runtime_overrides": {"read_max_chars": 100},
+    }
+    with pytest.raises(ValidationError):
+        await run_offline_case(env, case, ScriptedModel([_text(GREETING)]), snapshot=snapshot)
+
+    case["runtime_overrides"] = {"read_max_chars": 2000}
+    await run_offline_case(env, case, ScriptedModel([_text(GREETING)]), snapshot=snapshot)
+    assert captured["snapshot"].retrieval.read_max_chars == 2000
+    assert captured["snapshot"] is not snapshot
+    assert snapshot.retrieval.read_max_chars == 5000
