@@ -19,6 +19,11 @@ import org.springframework.transaction.annotation.Transactional;
 import java.util.Collections;
 import java.util.List;
 
+/**
+ * 用户知识库成员关系服务。
+ *
+ * @author 称霸幼儿园
+ */
 @Slf4j
 @Service
 public class UserKnowledgeBaseServiceImpl extends ServiceImpl<UserKnowledgeBaseMapper, UserKnowledgeBase>
@@ -73,12 +78,18 @@ public class UserKnowledgeBaseServiceImpl extends ServiceImpl<UserKnowledgeBaseM
         }
     }
 
+    /**
+     * 移除指定用户在指定知识库中的成员关系。
+     *
+     * @param userKnowledgeBaseParam 用户与知识库标识
+     */
     @Transactional(rollbackFor = Exception.class)
     @RequiresKnowledgeBasePermissions(value = KnowledgeBasePermissions.MANAGE, message = "无法移除用户")
     @Override
     public void deleteUserKnowledgeBase(UserKnowledgeBaseParam userKnowledgeBaseParam) {
-        int count = this.baseMapper.delete(new LambdaQueryWrapper<UserKnowledgeBase>()
-                .eq(UserKnowledgeBase::getUserId, userKnowledgeBaseParam.getUserId()));
+        this.baseMapper.delete(new LambdaQueryWrapper<UserKnowledgeBase>()
+                .eq(UserKnowledgeBase::getUserId, userKnowledgeBaseParam.getUserId())
+                .eq(UserKnowledgeBase::getKnowledgeBaseId, userKnowledgeBaseParam.getKnowledgeBaseId()));
     }
 
 
