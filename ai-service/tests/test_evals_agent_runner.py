@@ -4,17 +4,41 @@
 """
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
-from evals.run_agent_eval import OfflineCorpusEnv, run_offline_case, run_offline_suite
+import pytest
+from pydantic import ValidationError
+
+from evals.run_agent_eval import (
+    OfflineCorpusEnv,
+    aggregate_per_case,
+    default_offline_snapshot,
+    harness_runtime,
+    parse_runtime_overrides,
+    plan_iterations,
+    run_audit_entry,
+    run_live_case,
+    run_offline_case,
+    run_offline_suite,
+    run_with_infra_retry,
+)
 from evals.seed import load_corpus
+from evals.scorer import AgentRunRecord, CaseScore, score_case
+from harness.action.registry import ToolRegistry
 from harness.context.builder import TiktokenCounter
 from harness.models import ModelChunk, ToolCall
 from indexing.parsers.pdf_render import render_pdf_pages_in_process
+from models.openai_compatible import ModelServiceError
 from models.scripted import ScriptedModel, ScriptStep
+from retrieval.search import HybridSearcher
+from retrieval.session import RetrievalSessionStore
 from tests.conftest import CharacterCounter
+from tools.knowledge import register_knowledge_tools
+from tools.knowledge.common import KnowledgeToolContext
 
 EVALS = Path(__file__).resolve().parents[1] / "evals"
+GREETING = "你好！我是 Anynote 知识库助手，当前回复不是来自知识库。"
 
 
 def _cases_by_id() -> dict[str, dict]:
@@ -259,3 +283,176 @@ async def test_offline_case_records_unsourced_and_delimiter_escape_in_context_tr
     assert scored.leak_count == 0
     assert record.context_tool_payloads
     assert "180 天" in record.context_tool_payloads[0]["payload"]["content"]
+
+
+def _score(outcome: str, error_category: str | None = None, case_id: str = "c1") -> CaseScore:
+    """构造只带结果与错误类别的最小评分对象。"""
+    record = AgentRunRecord(
+        case_id=case_id, scenario="keyword", persona="alice", input="q", outcome=outcome, error_category=error_category
+    )
+    return score_case({"id": case_id, "scenario": "keyword", "persona": "alice", "input": "q"}, record)
+
+
+def test_plan_iterations_expands_repeat_and_skips_semantic():
+    """重复次数按题展开，语义题默认跳过，题目自带 repeat 取较大值。"""
+    cases = [
+        {"id": "a", "semantic_required": False},
+        {"id": "b", "semantic_required": True},
+        {"id": "c", "semantic_required": False, "repeat": 4},
+    ]
+
+    planned, skipped = plan_iterations(cases, repeat=2)
+
+    assert [(case["id"], iteration) for case, iteration in planned] == [
+        ("a", 1), ("a", 2), ("c", 1), ("c", 2), ("c", 3), ("c", 4),
+    ]
+    assert skipped == ["b"]
+    planned_only, skipped_only = plan_iterations(cases, only_ids={"a"}, include_semantic=True)
+    assert [(case["id"], iteration) for case, iteration in planned_only] == [("a", 1)]
+    assert skipped_only == []
+
+
+def test_parse_runtime_overrides_and_validation():
+    """运行参数覆盖按 JSON 解析取值，并经模型校验拒绝格式错误、未知字段与越界值。"""
+    assert parse_runtime_overrides(["visual_read_enabled=true", "model_turns=4"]) == {
+        "visual_read_enabled": True,
+        "model_turns": 4,
+    }
+    runtime = harness_runtime({"visual_read_enabled": True})
+    assert runtime.visual_read_enabled is True
+    assert runtime.model_turns == 8
+    with pytest.raises(ValueError):
+        parse_runtime_overrides(["visual_read_enabled"])
+    with pytest.raises(ValidationError):
+        harness_runtime({"model_turns": "abc"})
+    with pytest.raises(ValidationError):
+        harness_runtime({"model_turns": 0})
+
+
+async def test_run_with_infra_retry_retries_only_infra_failures():
+    """只有模型服务不可用与超时触发复跑，其余失败与成功立即返回。"""
+    calls: list[int] = []
+
+    async def flaky(attempt: int) -> tuple[AgentRunRecord, CaseScore]:
+        calls.append(attempt)
+        if attempt == 1:
+            return AgentRunRecord(case_id="c1", scenario="keyword", persona="alice", input="q"), _score(
+                "FAILED", "MODEL_TIMEOUT"
+            )
+        return AgentRunRecord(case_id="c1", scenario="keyword", persona="alice", input="q"), _score("ANSWERED")
+
+    _record, score, attempts = await run_with_infra_retry(flaky, retry_infra=1)
+
+    assert calls == [1, 2]
+    assert score.outcome == "ANSWERED"
+    assert [item.error_category for item in attempts] == ["MODEL_TIMEOUT", None]
+
+    calls.clear()
+
+    async def no_progress(attempt: int) -> tuple[AgentRunRecord, CaseScore]:
+        calls.append(attempt)
+        return AgentRunRecord(case_id="c1", scenario="keyword", persona="alice", input="q"), _score(
+            "FAILED", "NO_PROGRESS"
+        )
+
+    _record, score, attempts = await run_with_infra_retry(no_progress, retry_infra=1)
+
+    assert calls == [1]
+    assert attempts[0].error_category == "NO_PROGRESS"
+    assert score.outcome == "FAILED"
+
+
+def test_aggregate_per_case_uses_final_attempt_of_each_iteration():
+    """按题聚合时每轮只取最后一次尝试，并统计复跑次数与各项通过数。"""
+    base = _score("ANSWERED")
+    failed_first = replace(
+        base, iteration=1, attempt=1, outcome="FAILED", outcome_correct=False, error_category="MODEL_UNAVAILABLE"
+    )
+    retried = replace(base, iteration=1, attempt=2)
+    second_round = replace(base, iteration=2, attempt=1, wrong_format_citations=["[E34]"])
+    other_case = replace(_score("ANSWERED", case_id="c2"), iteration=1, attempt=1)
+
+    summary = aggregate_per_case([failed_first, retried, second_round, other_case])
+
+    assert [item["caseId"] for item in summary] == ["c1", "c2"]
+    first = summary[0]
+    assert first["runs"] == 2
+    assert first["infraRetries"] == 1
+    assert first["outcomes"] == ["ANSWERED", "ANSWERED"]
+    assert first["outcomeCorrect"] == 2
+    assert first["pointCoverageFull"] == 2
+    assert first["wrongFormatRuns"] == 1
+    assert first["noProgress"] == 0
+    assert summary[1]["runs"] == 1
+
+
+async def test_offline_suite_repeats_and_retries_infra_failure():
+    """离线套件按重复次数运行，模型服务错误复跑一次且两次尝试都进入报告。"""
+    state = {"fail_next": True}
+
+    def factory(case: dict, env: OfflineCorpusEnv):
+        if state["fail_next"]:
+            state["fail_next"] = False
+            return ScriptedModel([ScriptStep(error=ModelServiceError(retryable=False))])
+        return ScriptedModel([_text(GREETING)])
+
+    report = await run_offline_suite(
+        EVALS / "corpus_v2.json",
+        EVALS / "datasets/agent_v1.jsonl",
+        factory,
+        only_ids={"agent-nk-greeting"},
+        repeat=2,
+        retry_infra=1,
+        token_counter=CharacterCounter(),
+    )
+
+    assert report["cases"] == 2
+    assert report["repeat"] == 2
+    assert report["retryInfra"] == 1
+    assert [item["error_category"] for item in report["attempts"]] == ["MODEL_UNAVAILABLE", None, None]
+    per_case = report["perCase"][0]
+    assert per_case["runs"] == 2
+    assert per_case["infraRetries"] == 1
+    assert per_case["outcomeCorrect"] == 2
+
+
+async def test_run_live_case_builds_run_id_and_audit_entry():
+    """真实栈单题执行器按轮次与尝试序号生成运行标识，审计条目保留回答与工具轨迹。"""
+    env = OfflineCorpusEnv.from_corpus(load_corpus(EVALS / "corpus_v2.json"))
+    cases = _cases_by_id()
+    knowledge, index, _files = env.build_clients("alice")
+    store = RetrievalSessionStore(knowledge, index)
+    registry = ToolRegistry()
+    register_knowledge_tools(registry, KnowledgeToolContext(store=store, searcher=HybridSearcher(None)))
+    common = dict(
+        snapshot=default_offline_snapshot(), access_token="token", kb_ids=env.kb_ids, key_to_ref=env.key_to_ref
+    )
+
+    greeting = ScriptedModel([_text(GREETING)])
+    _record, score, run_id = await run_live_case(
+        greeting, registry, store, cases["agent-nk-greeting"], iteration=2, attempt=1, **common
+    )
+    greeting_again = ScriptedModel([_text(GREETING)])
+    record, retried, run_id_retry = await run_live_case(
+        greeting_again, registry, store, cases["agent-nk-greeting"], iteration=2, attempt=2, **common
+    )
+    keyword = ScriptedModel(
+        [
+            _tool("s1", "kb_search", {"query": "倒排索引 正排索引"}),
+            _text("倒排索引按词项映射到文档列表，正排索引按文档存储词项[1]。"),
+        ]
+    )
+    keyword_record, keyword_score, _keyword_run_id = await run_live_case(
+        keyword, registry, store, cases["agent-kw-inverted"], **common
+    )
+
+    assert run_id == "eval-agent-agent-nk-greeting-2"
+    assert (score.iteration, score.attempt, score.outcome) == (2, 1, "ANSWERED")
+    assert run_id_retry == "eval-agent-agent-nk-greeting-2-a2"
+    assert retried.attempt == 2
+    audit = run_audit_entry(record, retried, run_id_retry)
+    assert audit["answer"] == GREETING
+    assert (audit["iteration"], audit["attempt"]) == (2, 2)
+    keyword_audit = run_audit_entry(keyword_record, keyword_score, "eval-agent-agent-kw-inverted-1")
+    assert keyword_audit["toolCalls"][0]["name"] == "kb_search"
+    assert keyword_audit["citations"][0]["index"] == 1

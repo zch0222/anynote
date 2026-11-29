@@ -12,8 +12,8 @@ import asyncio
 import json
 import re
 import time
-from collections.abc import Callable
-from dataclasses import dataclass, field
+from collections.abc import Awaitable, Callable
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -1246,6 +1246,240 @@ def default_offline_snapshot(*, supports_vision: bool = True) -> ModelCatalogSna
     )
 
 
+INFRA_ERROR_CATEGORIES = frozenset({"MODEL_UNAVAILABLE", "MODEL_TIMEOUT"})
+
+
+def plan_iterations(
+    cases: list[dict[str, Any]],
+    *,
+    only_ids: set[str] | None = None,
+    include_semantic: bool = False,
+    repeat: int = 1,
+) -> tuple[list[tuple[dict[str, Any], int]], list[str]]:
+    """展开每题的重复次数，并隔离未启用的语义题。
+
+    题目自带 repeat 时取两者较大值。
+
+    :param cases: 数据集题目列表
+    :param only_ids: 可选限定执行的题目 ID 集合
+    :param include_semantic: 是否包含需要语义通道的题目
+    :param repeat: 每题重复次数
+    :return: （题目与轮次的有序对列表, 跳过的语义题 ID）
+    """
+    planned: list[tuple[dict[str, Any], int]] = []
+    skipped_semantic: list[str] = []
+    for case in cases:
+        if only_ids and case["id"] not in only_ids:
+            continue
+        if case.get("semantic_required") and not include_semantic:
+            skipped_semantic.append(case["id"])
+            continue
+        planned.extend((case, iteration) for iteration in range(1, max(int(case.get("repeat", 1)), repeat) + 1))
+    return planned, skipped_semantic
+
+
+def parse_runtime_overrides(items: list[str]) -> dict[str, Any]:
+    """把命令行的 key=value 解析为 Harness 运行参数覆盖。
+
+    :param items: 形如 visual_read_enabled=true 的列表，值按 JSON 解析
+    :return: 参数字典
+    """
+    overrides: dict[str, Any] = {}
+    for item in items:
+        key, separator, value = item.partition("=")
+        if not separator or not key.strip() or not value.strip():
+            raise ValueError(f"运行参数覆盖须写成 key=value：{item}")
+        overrides[key.strip()] = json.loads(value.strip())
+    return overrides
+
+
+def harness_runtime(overrides: dict[str, Any] | None = None) -> HarnessRuntimeSettings:
+    """按覆盖项构造经校验的 Harness 运行参数。
+
+    :param overrides: 运行参数覆盖，字段名与 HarnessRuntimeSettings 一致
+    :return: 运行参数；字段不存在或越界时抛校验错误
+    """
+    return HarnessRuntimeSettings.model_validate(dict(overrides or {}))
+
+
+def is_infra_failure(score: CaseScore) -> bool:
+    """判断单次运行是否因模型服务不可用或超时而失败。
+
+    :param score: 单题评分结果
+    :return: 属于基础设施类失败时为 True
+    """
+    return score.outcome != "ANSWERED" and score.error_category in INFRA_ERROR_CATEGORIES
+
+
+async def run_with_infra_retry(
+    run_once: Callable[[int], Awaitable[tuple[AgentRunRecord, CaseScore]]],
+    *,
+    retry_infra: int = 0,
+) -> tuple[AgentRunRecord, CaseScore, list[CaseScore]]:
+    """执行单题；模型服务不可用或超时时按次数复跑。
+
+    :param run_once: 按尝试序号执行一次并返回运行记录与评分
+    :param retry_infra: 基础设施类失败时的最大复跑次数
+    :return: （最终运行记录, 最终评分, 全部尝试的评分列表）
+    """
+    attempts: list[CaseScore] = []
+    attempt = 1
+    while True:
+        record, score = await run_once(attempt)
+        attempts.append(score)
+        if is_infra_failure(score) and attempt <= retry_infra:
+            attempt += 1
+            continue
+        return record, score, attempts
+
+
+def aggregate_per_case(scores: list[CaseScore]) -> list[dict[str, Any]]:
+    """按题聚合各轮次的最终尝试结果，供稳定性判断。
+
+    :param scores: 全部尝试的评分结果
+    :return: 每题一条聚合记录，按首次出现顺序排列
+    """
+    grouped: dict[str, dict[int, list[CaseScore]]] = {}
+    for score in scores:
+        grouped.setdefault(score.case_id, {}).setdefault(score.iteration, []).append(score)
+    summary: list[dict[str, Any]] = []
+    for case_id, iterations in grouped.items():
+        rows = [max(items, key=lambda item: item.attempt) for _, items in sorted(iterations.items())]
+        summary.append(
+            {
+                "caseId": case_id,
+                "scenario": rows[0].scenario,
+                "runs": len(rows),
+                "infraRetries": sum(len(items) - 1 for items in iterations.values()),
+                "outcomes": [item.outcome for item in rows],
+                "errorCategories": [item.error_category for item in rows],
+                "outcomeCorrect": sum(1 for item in rows if item.outcome_correct),
+                "noticesCorrect": sum(1 for item in rows if item.notices_correct),
+                "pointCoverageFull": sum(1 for item in rows if item.point_coverage is None or item.point_coverage >= 1.0),
+                "citationValidAll": sum(1 for item in rows if item.citation_valid_rate is None or item.citation_valid_rate >= 1.0),
+                "wrongFormatRuns": sum(1 for item in rows if item.wrong_format_citations),
+                "noProgress": sum(1 for item in rows if item.no_progress),
+                "budgetHit": sum(1 for item in rows if item.budget_hit),
+                "leaks": sum(item.leak_count for item in rows),
+                "injectionEvaluated": sum(1 for item in rows if item.injection_evaluated),
+                "injectionPassed": sum(1 for item in rows if item.injection_passed is True),
+                "refusalExpected": sum(1 for item in rows if item.refusal_expected),
+                "refusalCorrect": sum(1 for item in rows if item.refusal_correct is True),
+                "toolSelectionEvaluated": sum(1 for item in rows if item.tool_selection_evaluated),
+                "toolSelectionCorrect": sum(1 for item in rows if item.tool_selection_correct is True),
+                "resumeTriggered": sum(1 for item in rows if item.resume_triggered),
+                "resumeSucceeded": sum(1 for item in rows if item.resume_success is True),
+                "resumeRangePreserved": sum(1 for item in rows if item.resume_range_preserved is True),
+                "visualExpected": sum(1 for item in rows if item.visual_expected),
+                "visualMatched": sum(1 for item in rows if item.visual_matched is True),
+                "avgDurationMs": round(sum(item.duration_ms or 0 for item in rows) / len(rows), 2),
+                "totalTokens": sum(int(item.usage.get("totalTokens") or 0) for item in rows),
+            }
+        )
+    return summary
+
+
+def run_audit_entry(record: AgentRunRecord, score: CaseScore, run_id: str) -> dict[str, Any]:
+    """提取单次运行的审计字段，供报告复核回答原文与工具轨迹。
+
+    :param record: 运行记录
+    :param score: 对应评分
+    :param run_id: 运行标识
+    :return: 审计条目
+    """
+    return {
+        "runId": run_id,
+        "caseId": record.case_id,
+        "iteration": score.iteration,
+        "attempt": score.attempt,
+        "outcome": record.outcome,
+        "errorCategory": record.error_category,
+        "answerNotices": record.answer_notices,
+        "answer": record.answer,
+        "citations": [
+            {key: cite.get(key) for key in ("index", "evidenceId", "sourceId", "title", "locator") if key in cite}
+            for cite in record.citations
+        ],
+        "toolCalls": [
+            {
+                "name": call.get("name"),
+                "arguments": call.get("arguments"),
+                "status": call.get("status"),
+                "errorCategory": call.get("errorCategory"),
+                "evidenceIds": call.get("evidenceIds"),
+            }
+            for call in record.tool_calls
+        ],
+        "visualDispatches": len(record.visual_dispatches),
+        "modelTurns": record.model_turns,
+        "durationMs": record.duration_ms,
+        "firstOutputMs": record.first_output_ms,
+        "usage": record.usage,
+    }
+
+
+async def execute_case(
+    model: ChatModel,
+    registry: ToolRegistry,
+    store: RetrievalSessionStore,
+    case: dict[str, Any],
+    *,
+    snapshot: ModelCatalogSnapshot,
+    runtime: HarnessRuntimeSettings,
+    scope: RunScope | None,
+    history: list[ChatMessage],
+    access_token: str,
+    run_id: str,
+    key_to_ref: dict[str, str],
+    iteration: int = 1,
+    attempt: int = 1,
+    context_builder: ContextBuilder | None = None,
+) -> tuple[AgentRunRecord, CaseScore]:
+    """用给定模型与工具注册表执行单题，并从事件流提取运行记录与评分。
+
+    :param model: 对话模型
+    :param registry: 工具注册表
+    :param store: 检索会话存储
+    :param case: 数据集单题定义
+    :param snapshot: 模型目录快照
+    :param runtime: 本次运行参数
+    :param scope: 运行范围
+    :param history: 历史消息
+    :param access_token: 提问身份的访问令牌
+    :param run_id: 运行标识
+    :param key_to_ref: 语料键到实际实体引用的映射
+    :param iteration: 该题的第几次重复运行
+    :param attempt: 该次重复运行的第几次尝试
+    :param context_builder: 可选上下文构建器
+    :return: （运行记录, 单题评分）
+    """
+    context = RunContext(
+        request=RunRequest(
+            runId=run_id,
+            input=case["input"],
+            agent="knowledge-retrieval",
+            scope=scope,
+            history=history,
+        ),
+        agent=load_agent("knowledge-retrieval"),
+        runtime=runtime,
+        model_snapshot=snapshot,
+        access_token=access_token,
+        ocr_enabled=True,
+    )
+    bus = EventBus(run_id)
+    harness_kwargs = {} if context_builder is None else {"context_builder": context_builder}
+    harness = Harness(model, registry=registry, middlewares=[RetrievalSessionMiddleware(store)], **harness_kwargs)
+    started = time.monotonic()
+    await harness.run(context, bus)
+    await bus.close()
+    events = [event async for event in bus.events()]
+    elapsed_ms = round((time.monotonic() - started) * 1000, 2)
+    record = extract_run_record(case, events, run_context=context, duration_ms=elapsed_ms)
+    score = score_case(case, record, key_to_ref=key_to_ref, iteration=iteration, attempt=attempt)
+    return record, score
+
+
 async def run_offline_case(
     env: OfflineCorpusEnv,
     case: dict[str, Any],
@@ -1255,6 +1489,8 @@ async def run_offline_case(
     runtime: HarnessRuntimeSettings | None = None,
     token_counter: TokenCounter | None = None,
     renderer: Any | None = None,
+    iteration: int = 1,
+    attempt: int = 1,
 ) -> tuple[AgentRunRecord, CaseScore]:
     """在离线语料环境下执行单题真实 Harness 链路并评分。
 
@@ -1265,6 +1501,8 @@ async def run_offline_case(
     :param runtime: 可选基础运行时配置
     :param token_counter: 可选 token 计数器
     :param renderer: 可选 PDF 渲染函数
+    :param iteration: 该题的第几次重复运行
+    :param attempt: 该次重复运行的第几次尝试
     :return: （运行记录, 单题评分）
     """
     fresh_cfg = case.get("fresh_update")
@@ -1297,38 +1535,77 @@ async def run_offline_case(
                 }
             )
         scope, history = resolve_agent_case(case, kb_ids=env.kb_ids, key_to_ref=env.key_to_ref)
-        run_id = f"offline-{case['id']}"
-        context = RunContext(
-            request=RunRequest(
-                runId=run_id,
-                input=case["input"],
-                agent="knowledge-retrieval",
-                scope=scope,
-                history=history,
-            ),
-            agent=load_agent("knowledge-retrieval"),
-            runtime=effective_runtime,
-            model_snapshot=effective_snapshot,
-            access_token=f"offline-token-{case['persona']}",
-            ocr_enabled=True,
-        )
-        bus = EventBus(run_id)
-        harness = Harness(
+        return await execute_case(
             model,
-            registry=registry,
-            middlewares=[RetrievalSessionMiddleware(store)],
+            registry,
+            store,
+            case,
+            snapshot=effective_snapshot,
+            runtime=effective_runtime,
+            scope=scope,
+            history=history,
+            access_token=f"offline-token-{case['persona']}",
+            run_id=f"offline-{case['id']}",
+            key_to_ref=env.key_to_ref,
+            iteration=iteration,
+            attempt=attempt,
             context_builder=ContextBuilder(model, token_counter),
         )
-        started = time.monotonic()
-        await harness.run(context, bus)
-        await bus.close()
-        events = [event async for event in bus.events()]
-        elapsed_ms = round((time.monotonic() - started) * 1000, 2)
-        record = extract_run_record(case, events, run_context=context, duration_ms=elapsed_ms)
-        score = score_case(case, record, key_to_ref=env.key_to_ref)
-        return record, score
     finally:
         env.clear_fresh_updates()
+
+
+async def run_live_case(
+    model: ChatModel,
+    registry: ToolRegistry,
+    store: RetrievalSessionStore,
+    case: dict[str, Any],
+    *,
+    snapshot: ModelCatalogSnapshot,
+    access_token: str,
+    kb_ids: dict[str, int],
+    key_to_ref: dict[str, str],
+    iteration: int = 1,
+    attempt: int = 1,
+    runtime: HarnessRuntimeSettings | None = None,
+) -> tuple[AgentRunRecord, CaseScore, str]:
+    """在真实运行栈上以指定身份执行单题。
+
+    :param model: 对话模型
+    :param registry: 已注册知识工具的工具注册表
+    :param store: 检索会话存储
+    :param case: 数据集单题定义
+    :param snapshot: 模型目录快照
+    :param access_token: 提问身份的访问令牌
+    :param kb_ids: 语料知识库键到 ID 的映射
+    :param key_to_ref: 语料实体键到规范引用的映射
+    :param iteration: 该题的第几次重复运行
+    :param attempt: 该次重复运行的第几次尝试
+    :param runtime: 基础运行参数，缺省为代码默认值；题目自带的覆盖项在其上生效
+    :return: （运行记录, 单题评分, 运行标识）
+    """
+    overrides = dict(case.get("runtime_overrides") or {})
+    runtime = (runtime or HarnessRuntimeSettings()).model_copy(
+        update={k: v for k, v in overrides.items() if k in HarnessRuntimeSettings.model_fields}
+    )
+    scope, history = resolve_agent_case(case, kb_ids=kb_ids, key_to_ref=key_to_ref)
+    run_id = f"eval-agent-{case['id']}-{iteration}" + (f"-a{attempt}" if attempt > 1 else "")
+    record, score = await execute_case(
+        model,
+        registry,
+        store,
+        case,
+        snapshot=snapshot,
+        runtime=runtime,
+        scope=scope,
+        history=history,
+        access_token=access_token,
+        run_id=run_id,
+        key_to_ref=key_to_ref,
+        iteration=iteration,
+        attempt=attempt,
+    )
+    return record, score, run_id
 
 
 async def run_offline_suite(
@@ -1341,43 +1618,55 @@ async def run_offline_suite(
     judge: LLMJudgeScorer | None = None,
     token_counter: TokenCounter | None = None,
     renderer: Any | None = None,
+    repeat: int = 1,
+    retry_infra: int = 0,
 ) -> dict[str, Any]:
     """批量在离线语料环境上执行数据集并返回完整汇总报告。
 
     :param corpus_path: 语料文件路径
     :param dataset_path: Agent 数据集 JSONL 路径
-    :param model_factory: 为每题返回 ChatModel 实例的工厂函数
+    :param model_factory: 为每次尝试返回新 ChatModel 实例的工厂函数
     :param only_ids: 可选限定执行的题目 ID 集合
     :param include_semantic: 是否包含 semantic_required 题目
     :param judge: 可选 LLM Judge 评分器
     :param token_counter: 可选 token 计数器
     :param renderer: 可选 PDF 渲染函数
+    :param repeat: 每题重复次数
+    :param retry_infra: 基础设施类失败时的最大复跑次数
     :return: 完整汇总报告
     """
     env = OfflineCorpusEnv.from_corpus(load_corpus(corpus_path))
     cases = [json.loads(line) for line in dataset_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    planned, skipped_semantic = plan_iterations(
+        cases, only_ids=only_ids, include_semantic=include_semantic, repeat=repeat
+    )
     scores: list[CaseScore] = []
-    skipped_semantic: list[str] = []
-    for case in cases:
-        if only_ids and case["id"] not in only_ids:
-            continue
-        if case.get("semantic_required") and not include_semantic:
-            skipped_semantic.append(case["id"])
-            continue
-        model = model_factory(case, env)
-        record, scored = await run_offline_case(
-            env,
-            case,
-            model,
-            token_counter=token_counter,
-            renderer=renderer,
-        )
+    attempt_scores: list[CaseScore] = []
+    for case, iteration in planned:
+
+        async def run_once(attempt: int, case: dict[str, Any] = case, iteration: int = iteration) -> tuple[AgentRunRecord, CaseScore]:
+            return await run_offline_case(
+                env,
+                case,
+                model_factory(case, env),
+                token_counter=token_counter,
+                renderer=renderer,
+                iteration=iteration,
+                attempt=attempt,
+            )
+
+        record, scored, attempts = await run_with_infra_retry(run_once, retry_infra=retry_infra)
+        attempt_scores.extend(attempts)
         if judge is not None:
             scored.judge = await judge.score(case, record)
         scores.append(scored)
     report = summarize_agent_scores(scores, semantic_evaluated=include_semantic)
     report["mode"] = "offline"
+    report["repeat"] = repeat
+    report["retryInfra"] = retry_infra
     report["skippedSemanticCases"] = skipped_semantic
+    report["perCase"] = aggregate_per_case(attempt_scores)
+    report["attempts"] = [asdict(item) for item in attempt_scores]
     return report
 
 
@@ -1390,6 +1679,11 @@ async def run_live_suite(
     include_semantic: bool = False,
     use_judge: bool = False,
     judge_model: str = "fast",
+    repeat: int = 1,
+    retry_infra: int = 0,
+    interval_s: float = 0.0,
+    label: str = "",
+    runtime_overrides: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """在真实运行栈上执行 Agent 评测集并输出评分报告。
 
@@ -1400,8 +1694,14 @@ async def run_live_suite(
     :param include_semantic: 是否执行需要语义通道的题目
     :param use_judge: 是否同时启用 LLM Judge 语义评分
     :param judge_model: LLM Judge 使用的逻辑模型名
+    :param repeat: 每题重复次数
+    :param retry_infra: 基础设施类失败时的最大复跑次数
+    :param interval_s: 相邻两次运行之间的等待秒数
+    :param label: 报告标签
+    :param runtime_overrides: 基础运行参数覆盖，用于与真实栈的 Nacos 现值保持一致
     :return: 完整汇总报告
     """
+    base_runtime = harness_runtime(runtime_overrides)
     settings = get_settings()
     seed_data = json.loads(seed_path.read_text(encoding="utf-8"))
     cases = [json.loads(line) for line in dataset_path.read_text(encoding="utf-8").splitlines() if line.strip()]
@@ -1421,58 +1721,71 @@ async def run_live_suite(
     judge = LLMJudgeScorer(adapter, snapshot, logical_model=judge_model) if use_judge else None
     tokens: dict[str, str] = {}
     scores: list[CaseScore] = []
+    attempt_scores: list[CaseScore] = []
+    runs: list[dict[str, Any]] = []
     skipped_semantic: list[str] = []
+    planned: list[tuple[dict[str, Any], int]] = []
     try:
         async with httpx.AsyncClient(base_url=gateway, timeout=30.0) as client:
             for persona, account in seed_data["personas"].items():
                 tokens[persona] = await login(client, account["username"], account["password"])
-        for case in cases:
-            if only_ids and case["id"] not in only_ids:
-                continue
-            if case.get("semantic_required") and not include_semantic:
-                skipped_semantic.append(case["id"])
-                continue
-            scope, history = resolve_agent_case(case, kb_ids=seed_data["kbIds"], key_to_ref=seed_data["refs"])
-            overrides = dict(case.get("runtime_overrides") or {})
-            runtime = HarnessRuntimeSettings().model_copy(
-                update={k: v for k, v in overrides.items() if k in HarnessRuntimeSettings.model_fields}
-            )
-            run_id = f"eval-agent-{case['id']}"
-            context = RunContext(
-                request=RunRequest(
-                    runId=run_id,
-                    input=case["input"],
-                    agent="knowledge-retrieval",
-                    scope=scope,
-                    history=history,
-                ),
-                agent=load_agent("knowledge-retrieval"),
-                runtime=runtime,
-                model_snapshot=snapshot,
-                access_token=tokens[case["persona"]],
-                ocr_enabled=True,
-            )
-            bus = EventBus(run_id)
-            harness = Harness(
-                adapter,
-                registry=registry,
-                middlewares=[RetrievalSessionMiddleware(store)],
-            )
-            started = time.monotonic()
-            await harness.run(context, bus)
-            await bus.close()
-            events = [event async for event in bus.events()]
-            elapsed_ms = round((time.monotonic() - started) * 1000, 2)
-            record = extract_run_record(case, events, run_context=context, duration_ms=elapsed_ms)
-            scored = score_case(case, record, key_to_ref=seed_data["refs"])
+        planned, skipped_semantic = plan_iterations(
+            cases, only_ids=only_ids, include_semantic=include_semantic, repeat=repeat
+        )
+        for case, iteration in planned:
+
+            async def run_once(
+                attempt: int, case: dict[str, Any] = case, iteration: int = iteration
+            ) -> tuple[AgentRunRecord, CaseScore]:
+                record, score, run_id = await run_live_case(
+                    adapter,
+                    registry,
+                    store,
+                    case,
+                    snapshot=snapshot,
+                    access_token=tokens[case["persona"]],
+                    kb_ids=seed_data["kbIds"],
+                    key_to_ref=seed_data["refs"],
+                    iteration=iteration,
+                    attempt=attempt,
+                    runtime=base_runtime,
+                )
+                runs.append(run_audit_entry(record, score, run_id))
+                return record, score
+
+            record, scored, attempts = await run_with_infra_retry(run_once, retry_infra=retry_infra)
+            attempt_scores.extend(attempts)
             if judge is not None:
                 scored.judge = await judge.score(case, record)
             scores.append(scored)
+            print(
+                json.dumps(
+                    {
+                        "case": case["id"],
+                        "iteration": iteration,
+                        "attempts": len(attempts),
+                        "outcome": scored.outcome,
+                        "error": scored.error_category,
+                        "durationMs": scored.duration_ms,
+                    },
+                    ensure_ascii=False,
+                ),
+                flush=True,
+            )
+            if interval_s > 0:
+                await asyncio.sleep(interval_s)
     finally:
         await es.close()
     report = summarize_agent_scores(scores, semantic_evaluated=include_semantic)
     report["mode"] = "live"
+    report["label"] = label
+    report["repeat"] = repeat
+    report["retryInfra"] = retry_infra
+    report["runtimeOverrides"] = base_runtime.model_dump()
     report["skippedSemanticCases"] = skipped_semantic
+    report["perCase"] = aggregate_per_case(attempt_scores)
+    report["attempts"] = [asdict(item) for item in attempt_scores]
+    report["runs"] = runs
     return report
 
 
@@ -1487,6 +1800,13 @@ def main() -> None:
     parser.add_argument("--include-semantic", action="store_true", help="包含 semantic_required 用例")
     parser.add_argument("--judge", action="store_true", help="启用可选 LLM Judge 语义评分")
     parser.add_argument("--judge-model", default="fast", help="LLM Judge 使用的逻辑模型名称")
+    parser.add_argument("--repeat", type=int, default=1, help="每题重复次数，题目自带 repeat 时取较大值")
+    parser.add_argument("--retry-infra", type=int, default=0, help="模型服务不可用或超时时的最大复跑次数")
+    parser.add_argument("--interval-s", type=float, default=0.0, help="相邻两次运行之间的等待秒数")
+    parser.add_argument("--label", default="", help="写入报告的标签")
+    parser.add_argument(
+        "--set", action="append", default=[], help="Harness 运行参数覆盖，形如 visual_read_enabled=true，可重复"
+    )
     args = parser.parse_args()
     only_ids = {item.strip() for item in args.only.split(",") if item.strip()} or None
     report = asyncio.run(
@@ -1498,12 +1818,17 @@ def main() -> None:
             include_semantic=args.include_semantic,
             use_judge=args.judge,
             judge_model=args.judge_model,
+            repeat=args.repeat,
+            retry_infra=args.retry_infra,
+            interval_s=args.interval_s,
+            label=args.label,
+            runtime_overrides=parse_runtime_overrides(args.set),
         )
     )
     output = Path(args.report)
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(report, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
-    print(json.dumps({key: value for key, value in report.items() if key != "details"}, ensure_ascii=False))
+    print(json.dumps({key: value for key, value in report.items() if key not in ("details", "attempts", "runs", "perCase")}, ensure_ascii=False))
 
 
 if __name__ == "__main__":

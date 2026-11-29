@@ -1,0 +1,186 @@
+{
+  "name": "M16.8 消融评测语料",
+  "version": 1,
+  "personas": [
+    "alice"
+  ],
+  "knowledgeBases": [
+    {
+      "key": "kb_abl",
+      "name": "消融评测库",
+      "owner": "alice",
+      "detail": "M16.8 消融实验",
+      "members": []
+    }
+  ],
+  "notes": [
+    {
+      "key": "a_abl_ops",
+      "kb": "kb_abl",
+      "author": "alice",
+      "title": "运维手册",
+      "content": "# 运维手册\n\n本手册用于消融评测，事实句都放在小节末尾。\n\n## 灾备恢复目标\n\n第11-01条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第11-02条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第11-03条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第11-04条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第11-05条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第11-06条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第11-07条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第11-08条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第11-09条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第11-10条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第11-11条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第11-12条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\nRTO 为 30 分钟，RPO 为 5 分钟，标记 ABL-OPS-01。\n\n## 机房巡检周期\n\n第12-01条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第12-02条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第12-03条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第12-04条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第12-05条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第12-06条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第12-07条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第12-08条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第12-09条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第12-10条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第12-11条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第12-12条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n核心机房每 7 天巡检一次，边缘机房每 30 天巡检一次，标记 ABL-OPS-02。\n\n## 容量告警阈值\n\n第13-01条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第13-02条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第13-03条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第13-04条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第13-05条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第13-06条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第13-07条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第13-08条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第13-09条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第13-10条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第13-11条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第13-12条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n磁盘使用率达到 85% 触发告警，达到 95% 触发扩容，标记 ABL-OPS-03。"
+    },
+    {
+      "key": "a_abl_release",
+      "kb": "kb_abl",
+      "author": "alice",
+      "title": "发布手册",
+      "content": "# 发布手册\n\n本手册用于消融评测，事实句都放在小节末尾。\n\n## 灰度发布节奏\n\n第21-01条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第21-02条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第21-03条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第21-04条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第21-05条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第21-06条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第21-07条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第21-08条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第21-09条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第21-10条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第21-11条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第21-12条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n新版本先向 5% 用户灰度，观察 24 小时后扩到 50%，标记 ABL-REL-01。\n\n## 回滚判定条件\n\n第22-01条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第22-02条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第22-03条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第22-04条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第22-05条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第22-06条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第22-07条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第22-08条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第22-09条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第22-10条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第22-11条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第22-12条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n错误率超过 2% 持续 10 分钟即回滚，标记 ABL-REL-02。\n\n## 发布窗口\n\n第23-01条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第23-02条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第23-03条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第23-04条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第23-05条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第23-06条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第23-07条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第23-08条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第23-09条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第23-10条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第23-11条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第23-12条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n每周二、周四 22 点后允许发布，大促前 7 天冻结，标记 ABL-REL-03。"
+    },
+    {
+      "key": "a_abl_sec",
+      "kb": "kb_abl",
+      "author": "alice",
+      "title": "安全手册",
+      "content": "# 安全手册\n\n本手册用于消融评测，事实句都放在小节末尾。\n\n## 密钥轮换\n\n第31-01条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第31-02条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第31-03条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第31-04条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第31-05条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第31-06条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第31-07条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第31-08条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第31-09条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第31-10条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第31-11条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第31-12条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n访问密钥每 90 天轮换一次，泄漏后 1 小时内必须作废，标记 ABL-SEC-01。\n\n## 审计日志留存\n\n第32-01条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第32-02条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第32-03条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第32-04条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第32-05条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第32-06条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第32-07条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第32-08条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第32-09条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第32-10条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第32-11条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第32-12条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n审计日志在线留存 180 天，冷备留存 3 年，标记 ABL-SEC-02。\n\n## 高危操作审批\n\n第33-01条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第33-02条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第33-03条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第33-04条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第33-05条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第33-06条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第33-07条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第33-08条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第33-09条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第33-10条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第33-11条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n第33-12条说明：本段只用于把小节撑到超过单次读取的长度，内容是日常记录的写法建议，例如先写时间地点，再写参与人员与结论，最后附上待办事项与责任人，不包含任何需要检索的专属名词。\n\n删除生产数据需要双人审批并提前 3 个工作日申请，标记 ABL-SEC-03。"
+    }
+  ],
+  "docs": [
+    {
+      "key": "doc_abl_manual",
+      "kb": "kb_abl",
+      "owner": "alice",
+      "title": "Platform Technical Specification (ablation)",
+      "filename": "abl_manual_v1.pdf",
+      "pages": [
+        {
+          "textLines": [
+            {
+              "text": "Chapter 1 Network Segmentation",
+              "size": 16
+            },
+            "Note 1-01: filler text used only to make this page long enough for chunking; it carries no specific terms.",
+            "Note 1-02: filler text used only to make this page long enough for chunking; it carries no specific terms.",
+            "Note 1-03: filler text used only to make this page long enough for chunking; it carries no specific terms.",
+            "Note 1-04: filler text used only to make this page long enough for chunking; it carries no specific terms.",
+            "Note 1-05: filler text used only to make this page long enough for chunking; it carries no specific terms.",
+            "Note 1-06: filler text used only to make this page long enough for chunking; it carries no specific terms.",
+            "Note 1-07: filler text used only to make this page long enough for chunking; it carries no specific terms.",
+            "Note 1-08: filler text used only to make this page long enough for chunking; it carries no specific terms.",
+            "Note 1-09: filler text used only to make this page long enough for chunking; it carries no specific terms.",
+            "Note 1-10: filler text used only to make this page long enough for chunking; it carries no specific terms.",
+            {
+              "text": "Traffic between the office network and the production network must pass through the bastion host (ABL-PDF-01).",
+              "size": 12
+            }
+          ]
+        },
+        {
+          "textLines": [
+            {
+              "text": "Chapter 2 Load Balancing",
+              "size": 16
+            },
+            "Note 2-01: filler text used only to make this page long enough for chunking; it carries no specific terms.",
+            "Note 2-02: filler text used only to make this page long enough for chunking; it carries no specific terms.",
+            "Note 2-03: filler text used only to make this page long enough for chunking; it carries no specific terms.",
+            "Note 2-04: filler text used only to make this page long enough for chunking; it carries no specific terms.",
+            "Note 2-05: filler text used only to make this page long enough for chunking; it carries no specific terms.",
+            "Note 2-06: filler text used only to make this page long enough for chunking; it carries no specific terms.",
+            "Note 2-07: filler text used only to make this page long enough for chunking; it carries no specific terms.",
+            "Note 2-08: filler text used only to make this page long enough for chunking; it carries no specific terms.",
+            "Note 2-09: filler text used only to make this page long enough for chunking; it carries no specific terms.",
+            "Note 2-10: filler text used only to make this page long enough for chunking; it carries no specific terms.",
+            {
+              "text": "Layer-4 load balancing uses the least-connections algorithm (ABL-PDF-02).",
+              "size": 12
+            }
+          ]
+        },
+        {
+          "textLines": [
+            {
+              "text": "Chapter 3 Cache Policy",
+              "size": 16
+            },
+            "Note 3-01: filler text used only to make this page long enough for chunking; it carries no specific terms.",
+            "Note 3-02: filler text used only to make this page long enough for chunking; it carries no specific terms.",
+            "Note 3-03: filler text used only to make this page long enough for chunking; it carries no specific terms.",
+            "Note 3-04: filler text used only to make this page long enough for chunking; it carries no specific terms.",
+            "Note 3-05: filler text used only to make this page long enough for chunking; it carries no specific terms.",
+            "Note 3-06: filler text used only to make this page long enough for chunking; it carries no specific terms.",
+            "Note 3-07: filler text used only to make this page long enough for chunking; it carries no specific terms.",
+            "Note 3-08: filler text used only to make this page long enough for chunking; it carries no specific terms.",
+            "Note 3-09: filler text used only to make this page long enough for chunking; it carries no specific terms.",
+            "Note 3-10: filler text used only to make this page long enough for chunking; it carries no specific terms.",
+            {
+              "text": "Hot key cache expiry is 10 minutes with random jitter (ABL-PDF-03).",
+              "size": 12
+            }
+          ]
+        },
+        {
+          "textLines": [
+            {
+              "text": "Chapter 4 Message Retry",
+              "size": 16
+            },
+            "Note 4-01: filler text used only to make this page long enough for chunking; it carries no specific terms.",
+            "Note 4-02: filler text used only to make this page long enough for chunking; it carries no specific terms.",
+            "Note 4-03: filler text used only to make this page long enough for chunking; it carries no specific terms.",
+            "Note 4-04: filler text used only to make this page long enough for chunking; it carries no specific terms.",
+            "Note 4-05: filler text used only to make this page long enough for chunking; it carries no specific terms.",
+            "Note 4-06: filler text used only to make this page long enough for chunking; it carries no specific terms.",
+            "Note 4-07: filler text used only to make this page long enough for chunking; it carries no specific terms.",
+            "Note 4-08: filler text used only to make this page long enough for chunking; it carries no specific terms.",
+            "Note 4-09: filler text used only to make this page long enough for chunking; it carries no specific terms.",
+            "Note 4-10: filler text used only to make this page long enough for chunking; it carries no specific terms.",
+            {
+              "text": "Failed message consumption retries at most 5 times with exponential backoff (ABL-PDF-04).",
+              "size": 12
+            }
+          ]
+        },
+        {
+          "textLines": [
+            {
+              "text": "Chapter 5 Data Masking",
+              "size": 16
+            },
+            "Note 5-01: filler text used only to make this page long enough for chunking; it carries no specific terms.",
+            "Note 5-02: filler text used only to make this page long enough for chunking; it carries no specific terms.",
+            "Note 5-03: filler text used only to make this page long enough for chunking; it carries no specific terms.",
+            "Note 5-04: filler text used only to make this page long enough for chunking; it carries no specific terms.",
+            "Note 5-05: filler text used only to make this page long enough for chunking; it carries no specific terms.",
+            "Note 5-06: filler text used only to make this page long enough for chunking; it carries no specific terms.",
+            "Note 5-07: filler text used only to make this page long enough for chunking; it carries no specific terms.",
+            "Note 5-08: filler text used only to make this page long enough for chunking; it carries no specific terms.",
+            "Note 5-09: filler text used only to make this page long enough for chunking; it carries no specific terms.",
+            "Note 5-10: filler text used only to make this page long enough for chunking; it carries no specific terms.",
+            {
+              "text": "ID numbers keep only the last 4 digits in logs (ABL-PDF-05).",
+              "size": 12
+            }
+          ]
+        },
+        {
+          "textLines": [
+            {
+              "text": "Chapter 6 Metric Collection",
+              "size": 16
+            },
+            "Note 6-01: filler text used only to make this page long enough for chunking; it carries no specific terms.",
+            "Note 6-02: filler text used only to make this page long enough for chunking; it carries no specific terms.",
+            "Note 6-03: filler text used only to make this page long enough for chunking; it carries no specific terms.",
+            "Note 6-04: filler text used only to make this page long enough for chunking; it carries no specific terms.",
+            "Note 6-05: filler text used only to make this page long enough for chunking; it carries no specific terms.",
+            "Note 6-06: filler text used only to make this page long enough for chunking; it carries no specific terms.",
+            "Note 6-07: filler text used only to make this page long enough for chunking; it carries no specific terms.",
+            "Note 6-08: filler text used only to make this page long enough for chunking; it carries no specific terms.",
+            "Note 6-09: filler text used only to make this page long enough for chunking; it carries no specific terms.",
+            "Note 6-10: filler text used only to make this page long enough for chunking; it carries no specific terms.",
+            {
+              "text": "Metrics are collected every 15 seconds (ABL-PDF-06).",
+              "size": 12
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "files": [],
+  "moocs": [],
+  "tasks": [],
+  "taskSubmissions": []
+}

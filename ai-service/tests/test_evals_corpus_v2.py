@@ -195,6 +195,28 @@ def test_retrieval_v2_and_agent_v1_datasets_cover_all_scenarios_and_valid_keys()
             assert case["semantic_required"] is False
 
 
+def test_corpus_v2_task_submissions_come_from_submitting_members():
+    """任务提交人必须是任务所在知识库里需要提交的成员（权限值 2 或 3），并提交本人撰写的笔记。
+
+    后端创建任务时给管理员（权限值 1，含知识库所有者）的状态是「无需提交」，只有权限值大于 1 的成员才能提交。
+    """
+    corpus = load_corpus(EVALS / "corpus_v2.json")
+    tasks = {task["key"]: task for task in corpus["tasks"]}
+    notes = {note["key"]: note for note in corpus["notes"]}
+    bases = {base["key"]: base for base in corpus["knowledgeBases"]}
+
+    assert corpus["taskSubmissions"]
+    for submission in corpus["taskSubmissions"]:
+        task = tasks[submission["task"]]
+        note = notes[submission["note"]]
+        base = bases[task["kb"]]
+        member = next(item for item in base.get("members", []) if item["persona"] == submission["persona"])
+        assert submission["persona"] != base["owner"]
+        assert int(member["permissions"]) in (2, 3)
+        assert note["author"] == submission["persona"]
+        assert note["kb"] == task["kb"]
+
+
 def test_resolve_case_and_returned_keys_support_extended_tools_and_semantic_flag():
     """检索运行器解析多工具引用与范围，指标汇总排除 semantic_required 题目。"""
     seed_data = {

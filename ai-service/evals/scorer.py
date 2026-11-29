@@ -147,6 +147,9 @@ class CaseScore:
     first_output_ms: float | None
     duration_ms: float | None
     usage: dict[str, Any]
+    iteration: int = 1
+    attempt: int = 1
+    error_category: str | None = None
     judge: JudgeScore | None = None
 
 
@@ -513,12 +516,16 @@ def score_case(
     record: AgentRunRecord,
     *,
     key_to_ref: dict[str, str] | None = None,
+    iteration: int = 1,
+    attempt: int = 1,
 ) -> CaseScore:
     """按确定性规则对单题 Agent 运行结果评分。
 
     :param case: 数据集中的单题定义
     :param record: 该题运行记录
     :param key_to_ref: 语料键到实际实体引用的映射
+    :param iteration: 该题的第几次重复运行，从 1 起
+    :param attempt: 该次重复运行的第几次尝试，从 1 起
     :return: 单题评分结果
     """
     mapping = key_to_ref or {}
@@ -645,6 +652,7 @@ def score_case(
         outcome=record.outcome,
         expected_outcome=expected_outcome,
         outcome_correct=outcome_correct,
+        error_category=record.error_category,
         answer_notices=notices,
         notice_combination=notice_combination,
         notices_correct=notices_correct,
@@ -688,6 +696,8 @@ def score_case(
         first_output_ms=record.first_output_ms,
         duration_ms=record.duration_ms,
         usage=dict(record.usage),
+        iteration=iteration,
+        attempt=attempt,
     )
 
 

@@ -143,9 +143,9 @@
       "freshUpdateContent": "# 发布状态\n当前发布状态已更新为 RELEASE-V2，灰度比例 50%。"
     },
     {
-      "key": "a_task_submit",
+      "key": "b_task_submit",
       "kb": "kb_main",
-      "author": "alice",
+      "author": "bob",
       "title": "本周复习提交",
       "content": "# 复习总结提交\n已完成线性代数与倒排索引两章复习，整理了 12 道典型例题。"
     },
@@ -412,8 +412,8 @@
   "taskSubmissions": [
     {
       "task": "a_task",
-      "note": "a_task_submit",
-      "persona": "alice"
+      "note": "b_task_submit",
+      "persona": "bob"
     }
   ]
 }

@@ -131,13 +131,23 @@ def returned_keys(payload: dict[str, Any], tool: str, ref_to_key: dict[str, str]
     return mapped
 
 
-async def run(seed_path: Path, dataset_path: Path, gateway: str, include_semantic: bool = False) -> dict[str, Any]:
+async def run(
+    seed_path: Path,
+    dataset_path: Path,
+    gateway: str,
+    include_semantic: bool = False,
+    *,
+    retrieval_overrides: dict[str, Any] | None = None,
+    only_ids: set[str] | None = None,
+) -> dict[str, Any]:
     """执行全部检索层用例并汇总。
 
     :param seed_path: 种子文件
     :param dataset_path: 数据集文件
     :param gateway: 网关地址（用于以评测身份登录）
     :param include_semantic: 是否执行标记为 semanticRequired 的用例
+    :param retrieval_overrides: 可选检索参数覆盖，只在本次进程内的快照副本上生效，供消融实验使用
+    :param only_ids: 可选限定执行的用例 ID 集合
     :return: 汇总报告与逐题结果
     """
     settings = get_settings()
@@ -145,6 +155,10 @@ async def run(seed_path: Path, dataset_path: Path, gateway: str, include_semanti
     cases = [json.loads(line) for line in dataset_path.read_text(encoding="utf-8").splitlines() if line.strip()]
     ref_to_key = {ref: key for key, ref in seed["refs"].items()}
     snapshot = await ModelProviderClient(settings).snapshot()
+    if retrieval_overrides:
+        snapshot = snapshot.model_copy(
+            update={"retrieval": snapshot.retrieval.model_copy(update=retrieval_overrides)}
+        )
     es = build_es_client(settings, IndexerRuntimeSettings())
     store = RetrievalSessionStore(KnowledgeClient(settings), KnowledgeIndexReader(es))
     registry = ToolRegistry()
@@ -174,6 +188,8 @@ async def run(seed_path: Path, dataset_path: Path, gateway: str, include_semanti
         for case in cases:
             if case.get("semanticRequired") and not include_semantic:
                 skipped_semantic.append(case["id"])
+                continue
+            if only_ids and case["id"] not in only_ids:
                 continue
             scope, arguments = resolve_case(case, seed)
             run_id = f"eval-{case['id']}"
