@@ -26,7 +26,7 @@
 | 检查项 | 命令 | 实际结果 |
 |---|---|---|
 | `ai-service` 全量单测 | `cd ai-service && .venv-test/Scripts/python.exe -m pytest --disable-warnings -q -p no:cacheprovider` | **635 passed, 21 skipped, 0 failed**（共 656 条，退出码 0） |
-| 本批涉及的 7 个评测测试模块 | `cd ai-service && .venv-test/Scripts/python.exe -m pytest tests/test_evals_agent_runner.py tests/test_evals_corpus_v2.py tests/test_evals_scorer.py tests/test_evals_scripted_provider.py tests/test_evals_realstack.py tests/test_evals_realstack_e2e.py tests/test_evals_ablation.py -q -p no:cacheprovider` | **55 passed**；本批新增 51 条（运行器 +6、语料约束 +1、脚本化模型 9、真实栈公共操作与核对规则 12、编排与探测 5、消融 9） |
+| 本批涉及的 7 个评测测试模块 | `cd ai-service && .venv-test/Scripts/python.exe -m pytest tests/test_evals_agent_runner.py tests/test_evals_corpus_v2.py tests/test_evals_scorer.py tests/test_evals_scripted_provider.py tests/test_evals_realstack.py tests/test_evals_realstack_e2e.py tests/test_evals_ablation.py -q -p no:cacheprovider` | **55 passed**；本批新增 42 条（运行器 +6、语料约束 +1、脚本化模型 9、真实栈公共操作与核对规则 12、编排与探测 5、消融 9） |
 | Python 静态检查 | `ruff check --select F,E9 --isolated <本批新增的 10 个 .py 与 4 个改动的测试文件>` | 新增文件与测试全部通过；`evals/run_agent_eval.py:59` 的未用导入 `utf16_length` 为 A 批遗留，按约定未改 |
 | Web 类型检查 | `cd apps/web && node node_modules/typescript/bin/tsc --noEmit -p tsconfig.json` | 退出码 0（`tsconfig.json` 的 `include` 覆盖 `e2e/**/*.ts`） |
 | Web 格式与 lint | `pnpm exec biome check apps/web/e2e/agent-content-inline.spec.ts apps/web/e2e/mobile-agent-content-inline.spec.ts apps/web/e2e/support/agent-content-inline.ts` | `Checked 3 files. No fixes applied.`，无错误 |
