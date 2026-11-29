@@ -189,7 +189,7 @@ ParsedSection / ChunkDraft / ChunkPayload / ChunkHit
 | `kn_chunk` | `extraction_mode` | keyword | text / ocr / none，只区分文字来源 |
 | `kn_chunk` | `source_region_id` | keyword | 图片 OCR 的来源区域；供视觉工具关联图片位置 |
 
-新增 `PDF_EXTRACTOR_VERSION = "pdfplumber-pdfium-rapidocr-v1"`，写入激活元数据、item 和 health watermark。RapidOCR 模型、图片检测、阅读顺序或文本清洗规则改变时递增该版本；仅开关 OCR 不改变版本。
+当前 `PDF_EXTRACTOR_VERSION = "pdfplumber-pdfium-rapidocr-v2"`，写入激活元数据、item 和 health watermark。RapidOCR 模型、图片检测、阅读顺序或文本清洗规则改变时递增该版本；仅开关 OCR 不改变版本。v2 在 CTC 解码阶段保留原始空格概率，按高置信阈值恢复 ASCII 词间空格，不使用字符串猜切分。
 
 `KnowledgeIndexReader.ITEM_SOURCE` 补 `content_mode`，`CHUNK_SOURCE` 补 `extraction_mode` 和 `source_region_id`；`kb_search` 同时返回 `contentMode` 与片段 `extractionMode`，`kb_read` 根据片段 extractionMode 给 OCR 提示，Agent 根据 contentMode 判断是否值得回看原页。`EMBEDDING_PROFILE_VERSION` 不变，因为向量输入仍是“标题 + 标题路径 + 正文”；由于分组规则新增“不同提取方式不合并”，`CHUNKER_VERSION` 必须升为 `markdown-blocks-lines-srt-window-v2`。
 
@@ -201,7 +201,7 @@ ParsedSection / ChunkDraft / ChunkPayload / ChunkHit
 |---|---:|---|
 | `ocr-enabled` | `false` | 上线时的独立开关；验收环境显式开启 |
 | `ocr-timeout-s` | `120` | 单份 PDF 的 OCR 总超时 |
-| `ocr-max-memory-mb` | `2048` | OCR 子进程 Linux 虚拟内存上限 |
+| `ocr-max-memory-mb` | `6144` | OCR 子进程 Linux 虚拟内存上限；不是物理内存预留，按实测 VmPeak 约 5.15GiB 留余量 |
 | `ocr-max-pages` | `200` | 单份 PDF 允许 OCR 的最大页数 |
 | `ocr-max-regions-per-page` | `100` | 单页允许 OCR 的最大图片区域数；超限整篇失败，不得跳过剩余区域 |
 | `ocr-render-scale` | `2.0` | 整页与图片区域的 OCR 渲染倍率；验收后按质量与耗时调整并升提取版本 |

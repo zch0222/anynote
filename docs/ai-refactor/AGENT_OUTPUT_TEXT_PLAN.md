@@ -1,7 +1,7 @@
 # Agent 回答文本处理：去掉正则改写，改为解析与结构化约束
 
 > 文档版本：v0.2（实施稿） | 创建并更新 2026-11-18
-> 状态：**S1–S8 已拍板，代码已实现；离线、单测与真实栈验证完成；36 次真实模型重放已于 2026-11-29 执行，其中「查不到」、编程 Markdown 题与注入文档题未达开跑前定的线，结果见 [AI 里程碑 M16.8 B 验收记录](./AI_MILESTONES.md#m168-b-验收记录2026-11-29)**。契约见[回答渲染与历史引用提案](../../.claude/openspec/changes/2026-11-18-agent-answer-rendering.md)，停止点见[里程碑](./AI_MILESTONES.md#agent-回答文本处理2026-11-18-实施)
+> 状态：**S1–S8 已拍板，代码已实现；离线、单测与真实栈验证完成；36 次真实模型重放已于 2026-11-29 执行，原「查不到」、编程 Markdown 题与注入文档题未达线；同日修复后受影响题均各 3/3，见 [M16.8 B 测试暴露问题修复记录](./AI_MILESTONES.md#m168-b-测试暴露问题修复记录2026-11-29)**。契约见[回答渲染与历史引用提案](../../.claude/openspec/changes/2026-11-18-agent-answer-rendering.md)，停止点见[里程碑](./AI_MILESTONES.md#agent-回答文本处理2026-11-18-实施)
 > 起因：版本 3 代码评估的[问题 1](./KNOWLEDGE_AGENT_V3_CODE_REVIEW.md#问题-1代码下标被当成引用编号删掉)：代码下标被当成引用编号删掉。顺着它排查，对模型回答做正则检查和替换的地方不止这一处
 > 范围：只看本次 AI Agent 相关模块，即 `ai-service` 的 Harness、知识检索 Agent 与检索层，`services/ai`，`apps/web` 的 AI 功能（`features/ai`、`lib/ai`，以及只给 AI 回答用的新渲染预设）。
 > 原有笔记模块不在范围内，也不改动：笔记编辑与预览用的预设、`packages/editor-core`、`services/note`、索引对笔记正文的解析

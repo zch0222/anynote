@@ -276,8 +276,8 @@ flowchart LR
 - 每条索引记录带 `content_version`、`meta_version` 和索引时间。
 - 处理变更时同时比较源版本、标题及片段完整性；仅权限等元数据变化时更新 ACL，标题或正文变化以及片段不完整时重新建立片段。
 - mapping schema 为 `3`；独立 `chunker_version=markdown-blocks-lines-srt-window-v1` 与 `embedding_profile_version=title-path-body-v1` 同时入 `kn_meta.active`。旧 schema、切分或向量输入规则不兼容时必须 `rebuild`，禁止混写。
-- 每轮（包括空轮）保存源最新游标、已处理游标与 `lag_records=max(0, latest_cursor-processed_cursor)`；它表示落后的记录数，不是秒数。保存 `last_processed_at`、`last_success_at` 与 `last_error_type`，失败不提交失败页游标且保留最后成功时间。
-- 容器内网只读 `/healthz` 返回 `watermark`：`processed_cursor`、`latest_cursor`、`lag_records`、`last_processed_at`、`last_success_at`、`last_error_type`、`chunker_version`、`embedding_profile_version`；错误仅暴露类型，不暴露正文或凭据。M16.6 再把索引滞后状态接入运行开始事件。
+- 每轮（包括空轮）保存源最新游标、已处理游标与 `lag_records=max(0, latest_cursor-processed_cursor)`；它表示落后的记录数，不是秒数。保存 `last_processed_at`、`last_success_at` 与 `last_error_type`。单份 PDF 解析失败在增量、对账和全量重建中均写入 `failed_changes` 后隔离，正常文档继续处理；进程内存与 ES 水位均严格限制最近 200 条失败记录并伴随 `failed_changes_truncated` 标记，每轮增量与对账开始前统一从 ES 重载水位避免跨进程覆盖；增量每页将游标、有界失败记录、保留条数、截断标记和最近错误类型在同一次元数据更新中提交。文档恢复、所属知识库删除、单库或全量对账与全量重建按实际集合清理或重建对应失败记录，窗口清空时同步重置截断标记。Elasticsearch 写入、状态回写等基础设施失败仍不提交失败页游标且保留最后成功时间；对账基础设施失败后等待完整 `reconcile_interval_s` 再重试。
+- 容器内网只读 `/healthz` 返回 `watermark`：`processed_cursor`、`latest_cursor`、`lag_records`、`last_processed_at`、`last_success_at`、`last_error_type`、最近 200 条 `failed_changes`、`failed_changes_count`、`failed_changes_truncated`、`chunker_version`、`embedding_profile_version`；`failed_changes_count` 始终等于当前保留的未恢复失败条数（上限 200），`failed_changes_truncated` 标识是否发生超限截断，详细记录只含引用、内容/元数据版本、错误类型和时间，内部清理使用的 `kb_id` 不对外返回，也不暴露原始异常正文或凭据。M16.6 再把索引滞后状态接入运行开始事件。
 - 运行时关闭 Embedding 仅停止向量计算与语义检索，保留物理 mapping 的模型/维度指纹和已有向量，全文索引继续处理；同模型、同维度重新启用后执行 `reconcile` 补齐停用期间的新片段。换模型或维度仍要求 `rebuild`，维度留空时先探测后核验。
 - 第二段权限确认时会拿到实体的当前版本。如果它比索引里的新，这条证据标记为「索引滞后」（§8.1）。
   正文在库里的实体，Agent 读取时拿到的是当前文本，不受影响；资料和字幕则提示内容正在重新索引。
