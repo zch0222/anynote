@@ -3,18 +3,26 @@
 @author 称霸幼儿园
 """
 
+import asyncio
 import io
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from pypdf import PdfWriter
 
 from core.config import RuntimeConfigStore, Settings
 from indexing.chunking import CHUNKER_VERSION
-from indexing.es_store import EMBEDDING_PROFILE_VERSION, INDEX_SCHEMA_VERSION, ElasticsearchKnowledgeStore
-from indexing.parsers.pdf import PDF_EXTRACTOR_VERSION
+from indexing.es_store import (
+    EMBEDDING_PROFILE_VERSION,
+    INDEX_SCHEMA_VERSION,
+    META_CURSOR_DOC_ID,
+    META_INDEX,
+    ElasticsearchKnowledgeStore,
+)
+from indexing.parsers.pdf import PDF_EXTRACTOR_VERSION, PdfParseLimitError
 from indexing.models import (
     ALL_ENTITY_TYPES,
+    DOC_STATUS_FAILED,
     DOC_STATUS_INDEXED,
     DOC_STATUS_UNEXTRACTABLE,
     INDEX_VERSION_CONFLICT_MESSAGE,
@@ -65,8 +73,19 @@ class InMemoryEsStore:
     async def get_watermark(self):
         return dict(self.watermark_state)
 
-    async def save_watermark(self, latest_cursor, processed_cursor, last_processed_at, last_success_at, last_error_type):
+    async def save_watermark(
+        self,
+        latest_cursor,
+        processed_cursor,
+        last_processed_at,
+        last_success_at,
+        last_error_type,
+        failed_changes=None,
+        failed_changes_count=None,
+        failed_changes_truncated=False,
+    ):
         self.cursor = processed_cursor
+        records = list(failed_changes or [])
         self.watermark_state = {
             "cursor": processed_cursor,
             "latest_cursor": latest_cursor,
@@ -74,6 +93,11 @@ class InMemoryEsStore:
             "last_processed_at": last_processed_at,
             "last_success_at": last_success_at,
             "last_error_type": last_error_type,
+            "failed_changes": records,
+            "failed_changes_count": (
+                len(records) if failed_changes_count is None else failed_changes_count
+            ),
+            "failed_changes_truncated": bool(failed_changes_truncated) and bool(records),
         }
 
     async def close(self) -> None:
@@ -85,8 +109,26 @@ class InMemoryEsStore:
     async def get_cursor(self) -> int:
         return self.cursor
 
-    async def save_cursor(self, cursor: int) -> None:
+    async def save_cursor(
+        self,
+        cursor: int,
+        failed_changes=None,
+        last_error_type=None,
+        failed_changes_count=None,
+        failed_changes_truncated=None,
+    ) -> None:
         self.cursor = cursor
+        self.watermark_state["cursor"] = cursor
+        if failed_changes is not None:
+            records = list(failed_changes)
+            self.watermark_state["failed_changes"] = records
+            self.watermark_state["last_error_type"] = last_error_type
+            self.watermark_state["failed_changes_count"] = (
+                len(records) if failed_changes_count is None else failed_changes_count
+            )
+            self.watermark_state["failed_changes_truncated"] = (
+                bool(failed_changes_truncated) and bool(records)
+            )
 
     async def create_versioned_indices(self, version: int, embedding_dims: int | None, attempt_id=None) -> tuple[str, str]:
         self.attempts.append((version, attempt_id))
@@ -794,6 +836,513 @@ async def test_incremental_empty_round_refreshes_watermark_and_catchup_clears_la
     assert caught_up["last_success_at"] == caught_up["last_processed_at"]
 
 
+async def test_incremental_pdf_failure_is_isolated_and_retried_by_new_change():
+    """PDF 解析失败不阻塞后续文档，新变更成功后清除对应失败记录。
+
+    @author 称霸幼儿园
+    """
+    pipeline, knowledge, _files, store = _regression_pipeline()
+    failed_doc = _doc("doc:7", "doc", 7, body="待解析")
+    later_note = _doc("note:8", "note", 8, body="后续正文")
+    knowledge.batch_docs.update({failed_doc.ref: failed_doc, later_note.ref: later_note})
+    knowledge.changes_pages = [KnowledgeChangePage(
+        changes=[
+            KnowledgeChangeEvent(id=7, entityType="doc", entityId=7, operation="CREATE"),
+            KnowledgeChangeEvent(id=8, entityType="note", entityId=8, operation="CREATE"),
+        ],
+        nextCursor=8,
+        latestCursor=8,
+    )]
+    parsed = ParsedDocument(
+        sections=[ParsedSection(text="正文")],
+        extractor_version=PDF_EXTRACTOR_VERSION,
+    )
+    pipeline._adapter.extract_document = AsyncMock(side_effect=[PdfParseLimitError(), parsed])
+
+    assert await pipeline.run_incremental() == 2
+
+    assert store.cursor == 8
+    assert "note:8#0" in store.chunks["kn_chunk_v1"]
+    assert knowledge.status_updates == [(7, DOC_STATUS_FAILED)]
+    failed = await pipeline.watermark()
+    assert failed["last_error_type"] == "PdfParseLimitError"
+    assert len(failed["failed_changes"]) == 1
+    failure = failed["failed_changes"][0]
+    assert failure["ref"] == "doc:7"
+    assert failure["content_version"] == failed_doc.content_version
+    assert failure["meta_version"] == failed_doc.meta_version
+    assert failure["error_type"] == "PdfParseLimitError"
+    assert failure["failed_at"]
+    assert "message" not in failure
+
+    unrelated_note = _doc("note:9", "note", 9, body="下一轮正文")
+    knowledge.batch_docs[unrelated_note.ref] = unrelated_note
+    knowledge.changes_pages.append(KnowledgeChangePage(
+        changes=[KnowledgeChangeEvent(id=9, entityType="note", entityId=9, operation="CREATE")],
+        nextCursor=9,
+        latestCursor=9,
+    ))
+    pipeline._adapter.extract_document = AsyncMock(return_value=parsed)
+    assert await pipeline.run_incremental() == 1
+    assert store.cursor == 9
+    assert (await pipeline.watermark())["failed_changes"] == [failure]
+
+    retried_doc = _doc("doc:7", "doc", 7, body="修复后的正文", meta_v="m2")
+    knowledge.batch_docs[failed_doc.ref] = retried_doc
+    knowledge.changes_pages.append(KnowledgeChangePage(
+        changes=[KnowledgeChangeEvent(id=10, entityType="doc", entityId=7, operation="UPDATE")],
+        nextCursor=10,
+        latestCursor=10,
+    ))
+    assert await pipeline.run_incremental() == 1
+
+    recovered = await pipeline.watermark()
+    assert store.cursor == 10
+    assert recovered["failed_changes"] == []
+    assert recovered["last_error_type"] is None
+    assert knowledge.status_updates[-1] == (7, DOC_STATUS_INDEXED)
+
+
+async def test_incremental_commits_failure_state_with_each_page_cursor():
+    """后续页取消时，已提交页同时保留游标和失败记录，重启后继续处理仍不丢告警。
+
+    @author 称霸幼儿园
+    """
+    pipeline, knowledge, files, store = _regression_pipeline()
+    failed_doc = _doc("doc:7", "doc", 7)
+    later_note = _doc("note:8", "note", 8)
+    knowledge.batch_docs.update({failed_doc.ref: failed_doc, later_note.ref: later_note})
+    knowledge.changes_pages = [
+        KnowledgeChangePage(
+            changes=[KnowledgeChangeEvent(id=7, entityType="doc", entityId=7, kbId=10, operation="CREATE")],
+            nextCursor=7,
+            latestCursor=8,
+        ),
+        KnowledgeChangePage(
+            changes=[KnowledgeChangeEvent(id=8, entityType="note", entityId=8, kbId=10, operation="CREATE")],
+            nextCursor=8,
+            latestCursor=8,
+        ),
+    ]
+    pipeline._adapter.extract_document = AsyncMock(side_effect=PdfParseLimitError())
+    original_batch = knowledge.documents_batch
+    batch_calls = 0
+
+    async def cancel_second_page(refs, include_body=True):
+        """在第二页资料拉取时模拟协程取消。"""
+        nonlocal batch_calls
+        batch_calls += 1
+        if batch_calls == 2:
+            raise asyncio.CancelledError()
+        return await original_batch(refs, include_body)
+
+    knowledge.documents_batch = cancel_second_page
+    with pytest.raises(asyncio.CancelledError):
+        await pipeline.run_incremental()
+
+    assert store.cursor == 7
+    assert store.watermark_state["failed_changes_count"] == 1
+    assert store.watermark_state["failed_changes"][0]["ref"] == "doc:7"
+    assert store.watermark_state["failed_changes"][0]["kb_id"] == 10
+    assert store.watermark_state["last_error_type"] == "PdfParseLimitError"
+
+    knowledge.documents_batch = original_batch
+    restarted = IndexingPipeline(
+        pipeline._settings,
+        pipeline._runtime_store,
+        StubModelProviders(_snapshot(enabled=False)),
+        StubAdapter(),
+        knowledge,
+        files,
+        StubNotifyClient(),
+        store,
+    )  # type: ignore[arg-type]
+    restarted._adapter.extract_document = AsyncMock(return_value=ParsedDocument(
+        sections=[ParsedSection(text="正文")], extractor_version=PDF_EXTRACTOR_VERSION,
+    ))
+    assert await restarted.run_incremental() == 1
+    assert store.cursor == 8
+    restarted_watermark = await restarted.watermark()
+    assert restarted_watermark["failed_changes_count"] == 1
+    assert [item["ref"] for item in restarted_watermark["failed_changes"]] == ["doc:7"]
+
+
+async def test_delete_kb_removes_only_that_kbs_pdf_failures():
+    """删除知识库时清除该库失败记录，其他库告警与计数保持准确。
+
+    @author 称霸幼儿园
+    """
+    pipeline, knowledge, _files, store = _regression_pipeline()
+    doc42 = _doc("doc:7", "doc", 7).model_copy(update={"kb_id": 42})
+    doc43 = _doc("doc:8", "doc", 8).model_copy(update={"kb_id": 43})
+    knowledge.batch_docs.update({doc42.ref: doc42, doc43.ref: doc43})
+    knowledge.changes_pages = [KnowledgeChangePage(
+        changes=[
+            KnowledgeChangeEvent(id=7, entityType="doc", entityId=7, kbId=42, operation="CREATE"),
+            KnowledgeChangeEvent(id=8, entityType="doc", entityId=8, kbId=43, operation="CREATE"),
+        ],
+        nextCursor=8,
+        latestCursor=8,
+    )]
+    pipeline._adapter.extract_document = AsyncMock(side_effect=[PdfParseLimitError(), PdfParseLimitError()])
+    assert await pipeline.run_incremental() == 2
+
+    knowledge.changes_pages.append(KnowledgeChangePage(
+        changes=[KnowledgeChangeEvent(id=9, entityType="kb", entityId=42, kbId=42, operation="DELETE")],
+        nextCursor=9,
+        latestCursor=9,
+    ))
+    assert await pipeline.run_incremental() == 1
+
+    watermark = await pipeline.watermark()
+    assert store.deleted_kbs == [42]
+    assert watermark["failed_changes_count"] == 1
+    assert [item["ref"] for item in watermark["failed_changes"]] == ["doc:8"]
+    assert watermark["failed_changes"][0]["kb_id"] == 43
+
+
+async def test_failed_changes_are_bounded_in_memory_and_watermark_with_truncated_flag():
+    """失败记录在内存和水位中均严格限制最近 200 条，计数等于保留条数并标记超限截断。
+
+    @author 称霸幼儿园
+    """
+    pipeline, knowledge, _files, _store = _regression_pipeline()
+    docs = [_doc(f"doc:{index}", "doc", index) for index in range(1, 206)]
+    knowledge.batch_docs.update({doc.ref: doc for doc in docs})
+    knowledge.changes_pages = [KnowledgeChangePage(
+        changes=[
+            KnowledgeChangeEvent(id=index, entityType="doc", entityId=index, kbId=10, operation="CREATE")
+            for index in range(1, 206)
+        ],
+        nextCursor=205,
+        latestCursor=205,
+    )]
+    pipeline._adapter.extract_document = AsyncMock(side_effect=[PdfParseLimitError() for _ in docs])
+
+    assert await pipeline.run_incremental() == 205
+
+    assert len(pipeline._failed_changes) == 200
+    watermark = await pipeline.watermark()
+    assert watermark["failed_changes_count"] == 200
+    assert watermark["failed_changes_truncated"] is True
+    assert len(watermark["failed_changes"]) == 200
+    assert watermark["failed_changes"][0]["ref"] == "doc:6"
+    assert watermark["failed_changes"][-1]["ref"] == "doc:205"
+
+
+async def test_over_limit_restart_reconcile_and_kb_delete_do_not_inflate_or_leak_count():
+    """超 200 条失败后重启对账不虚增计数，删库或全部恢复后精确归零并清除截断标记。
+
+    @author 称霸幼儿园
+    """
+    pipeline, knowledge, files, store = _regression_pipeline()
+    docs = [_doc(f"doc:{index}", "doc", index).model_copy(update={"kb_id": 42}) for index in range(1, 206)]
+    knowledge.batch_docs.update({doc.ref: doc for doc in docs})
+    knowledge.export_docs["doc"] = list(docs)
+    knowledge.changes_pages = [KnowledgeChangePage(
+        changes=[
+            KnowledgeChangeEvent(id=index, entityType="doc", entityId=index, kbId=42, operation="CREATE")
+            for index in range(1, 206)
+        ],
+        nextCursor=205,
+        latestCursor=205,
+    )]
+    pipeline._adapter.extract_document = AsyncMock(side_effect=PdfParseLimitError())
+    assert await pipeline.run_incremental() == 205
+
+    restarted = IndexingPipeline(
+        pipeline._settings,
+        pipeline._runtime_store,
+        StubModelProviders(_snapshot(enabled=False)),
+        StubAdapter(),
+        knowledge,
+        files,
+        StubNotifyClient(),
+        store,
+    )  # type: ignore[arg-type]
+    restarted._adapter.extract_document = AsyncMock(side_effect=PdfParseLimitError())
+
+    first_reconcile = await restarted.run_reconcile()
+    second_reconcile = await restarted.run_reconcile()
+    assert first_reconcile["failed"] == 205
+    assert second_reconcile["failed"] == 205
+    assert len(restarted._failed_changes) == 200
+    after_reconcile = await restarted.watermark()
+    assert after_reconcile["failed_changes_count"] == 200
+    assert after_reconcile["failed_changes_truncated"] is True
+
+    after_restart = IndexingPipeline(
+        pipeline._settings,
+        pipeline._runtime_store,
+        StubModelProviders(_snapshot(enabled=False)),
+        StubAdapter(),
+        knowledge,
+        files,
+        StubNotifyClient(),
+        store,
+    )  # type: ignore[arg-type]
+    knowledge.changes_pages.append(KnowledgeChangePage(
+        changes=[KnowledgeChangeEvent(id=206, entityType="kb", entityId=42, kbId=42, operation="DELETE")],
+        nextCursor=206,
+        latestCursor=206,
+    ))
+    assert await after_restart.run_incremental() == 1
+    after_delete = await after_restart.watermark()
+    assert after_delete["failed_changes"] == []
+    assert after_delete["failed_changes_count"] == 0
+    assert after_delete["failed_changes_truncated"] is False
+    assert after_delete["last_error_type"] is None
+
+    restarted._adapter.extract_document = AsyncMock(side_effect=PdfParseLimitError())
+    await restarted.run_reconcile()
+    knowledge.export_docs["doc"] = docs[:50]
+    await restarted.run_reconcile()
+    reduced = await restarted.watermark()
+    assert reduced["failed_changes_count"] == 50
+    assert reduced["failed_changes_truncated"] is False
+    assert len(reduced["failed_changes"]) == 50
+
+
+async def test_single_kb_reconcile_replaces_only_target_kb_failures():
+    """单库对账仅重置目标知识库的失败记录，保留其他知识库记录并按需清理截断状态。
+
+    @author 称霸幼儿园
+    """
+    pipeline, knowledge, _files, _store = _regression_pipeline()
+    doc42 = _doc("doc:7", "doc", 7).model_copy(update={"kb_id": 42})
+    doc43 = _doc("doc:8", "doc", 8).model_copy(update={"kb_id": 43})
+    knowledge.batch_docs.update({doc42.ref: doc42, doc43.ref: doc43})
+    knowledge.changes_pages = [KnowledgeChangePage(
+        changes=[
+            KnowledgeChangeEvent(id=7, entityType="doc", entityId=7, kbId=42, operation="CREATE"),
+            KnowledgeChangeEvent(id=8, entityType="doc", entityId=8, kbId=43, operation="CREATE"),
+        ],
+        nextCursor=8,
+        latestCursor=8,
+    )]
+    pipeline._adapter.extract_document = AsyncMock(side_effect=PdfParseLimitError())
+    assert await pipeline.run_incremental() == 2
+
+    knowledge.export_docs["doc"] = [doc43]
+    await pipeline.run_reconcile(kb_id=42)
+    watermark = await pipeline.watermark()
+    assert watermark["failed_changes_count"] == 1
+    assert watermark["failed_changes_truncated"] is False
+    assert [item["ref"] for item in watermark["failed_changes"]] == ["doc:8"]
+
+
+async def test_daemon_reloads_failed_changes_after_external_rebuild_and_reconcile():
+    """长驻守护进程每轮重载 ES 失败水位，外部重建或对账清空后不被旧内存覆盖。
+
+    @author 称霸幼儿园
+    """
+    daemon, knowledge, files, store = _regression_pipeline()
+    doc = _doc("doc:7", "doc", 7)
+    knowledge.batch_docs[doc.ref] = doc
+    knowledge.export_docs["doc"] = [doc]
+    knowledge.changes_pages = [KnowledgeChangePage(
+        changes=[KnowledgeChangeEvent(id=7, entityType="doc", entityId=7, kbId=10, operation="CREATE")],
+        nextCursor=7,
+        latestCursor=7,
+    )]
+    daemon._adapter.extract_document = AsyncMock(side_effect=PdfParseLimitError())
+    assert await daemon.run_incremental() == 1
+    assert (await daemon.watermark())["failed_changes_count"] == 1
+
+    parsed = ParsedDocument(sections=[ParsedSection(text="正文")], extractor_version=PDF_EXTRACTOR_VERSION)
+    external_rebuild = IndexingPipeline(
+        daemon._settings,
+        daemon._runtime_store,
+        StubModelProviders(_snapshot(enabled=False)),
+        StubAdapter(),
+        knowledge,
+        files,
+        StubNotifyClient(),
+        store,
+    )  # type: ignore[arg-type]
+    external_rebuild._adapter.extract_document = AsyncMock(return_value=parsed)
+    assert await external_rebuild.run_rebuild() == 1
+    assert (await external_rebuild.watermark())["failed_changes"] == []
+
+    assert await daemon.run_incremental() == 0
+    after_rebuild_poll = await daemon.watermark()
+    assert after_rebuild_poll["failed_changes"] == []
+    assert after_rebuild_poll["failed_changes_count"] == 0
+    assert after_rebuild_poll["failed_changes_truncated"] is False
+    assert after_rebuild_poll["last_error_type"] is None
+
+    updated_doc = _doc("doc:7", "doc", 7, body="损坏新版本")
+    knowledge.batch_docs[updated_doc.ref] = updated_doc
+    knowledge.export_docs["doc"] = [updated_doc]
+    knowledge.changes_pages.append(KnowledgeChangePage(
+        changes=[KnowledgeChangeEvent(id=8, entityType="doc", entityId=7, kbId=10, operation="UPDATE")],
+        nextCursor=8,
+        latestCursor=8,
+    ))
+    daemon._adapter.extract_document = AsyncMock(side_effect=PdfParseLimitError())
+    assert await daemon.run_incremental() == 1
+    assert (await daemon.watermark())["failed_changes_count"] == 1
+
+    external_reconcile = IndexingPipeline(
+        daemon._settings,
+        daemon._runtime_store,
+        StubModelProviders(_snapshot(enabled=False)),
+        StubAdapter(),
+        knowledge,
+        files,
+        StubNotifyClient(),
+        store,
+    )  # type: ignore[arg-type]
+    external_reconcile._adapter.extract_document = AsyncMock(return_value=parsed)
+    await external_reconcile.run_reconcile()
+
+    assert await daemon.run_incremental() == 0
+    after_reconcile_poll = await daemon.watermark()
+    assert after_reconcile_poll["failed_changes"] == []
+    assert after_reconcile_poll["failed_changes_count"] == 0
+    assert after_reconcile_poll["failed_changes_truncated"] is False
+    assert after_reconcile_poll["last_error_type"] is None
+
+
+async def test_es_store_persists_truncated_flag_in_cursor_watermark_and_mapping():
+    """ES 元数据映射、游标提交和水位写入统一保存 failed_changes_truncated 字段。
+
+    @author 称霸幼儿园
+    """
+    client = MagicMock()
+    client.indices.exists = AsyncMock(return_value=False)
+    client.indices.create = AsyncMock()
+    client.update = AsyncMock()
+    client.index = AsyncMock()
+    store = ElasticsearchKnowledgeStore(client)
+    failure = {
+        "ref": "doc:7",
+        "content_version": "c1",
+        "meta_version": "m1",
+        "error_type": "PdfParseLimitError",
+        "failed_at": "2026-11-29T10:00:00+00:00",
+        "kb_id": 10,
+    }
+
+    await store.save_cursor(
+        7,
+        failed_changes=[failure],
+        last_error_type="PdfParseLimitError",
+        failed_changes_count=1,
+        failed_changes_truncated=True,
+    )
+    mapping_props = client.indices.create.await_args.kwargs["mappings"]["properties"]
+    assert mapping_props["failed_changes_truncated"] == {"type": "boolean"}
+    cursor_doc = client.update.await_args.kwargs["doc"]
+    assert cursor_doc["failed_changes_count"] == 1
+    assert cursor_doc["failed_changes_truncated"] is True
+
+    client.indices.exists = AsyncMock(return_value=True)
+    await store.save_watermark(
+        8,
+        7,
+        "2026-11-29T10:00:00+00:00",
+        "2026-11-29T10:00:00+00:00",
+        "PdfParseLimitError",
+        [failure],
+        1,
+        True,
+    )
+    watermark_doc = client.index.await_args.kwargs["document"]
+    assert watermark_doc["failed_changes_count"] == 1
+    assert watermark_doc["failed_changes_truncated"] is True
+
+
+async def test_rebuild_bounds_failed_changes_and_resets_truncated_when_below_limit():
+    """全量重建超 200 条坏 PDF 时裁剪内存与水位并标记截断，后续降至上限内时重置截断标记。
+
+    @author 称霸幼儿园
+    """
+    pipeline, knowledge, _files, _store = _regression_pipeline()
+    docs = [_doc(f"doc:{index}", "doc", index) for index in range(1, 206)]
+    knowledge.export_docs["doc"] = list(docs)
+    pipeline._adapter.extract_document = AsyncMock(side_effect=PdfParseLimitError())
+
+    assert await pipeline.run_rebuild() == 0
+    assert len(pipeline._failed_changes) == 200
+    over = await pipeline.watermark()
+    assert over["failed_changes_count"] == 200
+    assert over["failed_changes_truncated"] is True
+    assert over["failed_changes"][0]["ref"] == "doc:6"
+    assert over["failed_changes"][-1]["ref"] == "doc:205"
+
+    knowledge.export_docs["doc"] = docs[:2]
+    assert await pipeline.run_rebuild() == 0
+    under = await pipeline.watermark()
+    assert under["failed_changes_count"] == 2
+    assert under["failed_changes_truncated"] is False
+    assert [item["ref"] for item in under["failed_changes"]] == ["doc:1", "doc:2"]
+
+
+def test_normalize_failed_changes_handles_legacy_overflow_and_empty_reset():
+    """规整失败记录在超过上限或历史计数超限时标记截断，空记录时强制清除截断标记。
+
+    @author 称霸幼儿园
+    """
+    records = [{
+        "ref": f"doc:{index}",
+        "content_version": "c1",
+        "meta_version": "m1",
+        "error_type": "PdfParseLimitError",
+        "failed_at": f"2026-11-29T10:{index // 60:02d}:{index % 60:02d}+00:00",
+        "kb_id": 10,
+    } for index in range(1, 203)]
+
+    bounded, truncated = IndexingPipeline._normalize_failed_changes(records)
+    assert len(bounded) == 200
+    assert list(bounded)[0] == "doc:3"
+    assert list(bounded)[-1] == "doc:202"
+    assert truncated is True
+
+    legacy_bounded, legacy_truncated = IndexingPipeline._normalize_failed_changes(
+        records[:2],
+        truncated=None,
+        total_count=5,
+    )
+    assert len(legacy_bounded) == 2
+    assert legacy_truncated is True
+
+    empty_bounded, empty_truncated = IndexingPipeline._normalize_failed_changes(
+        [],
+        truncated=True,
+        total_count=5,
+    )
+    assert empty_bounded == {}
+    assert empty_truncated is False
+
+
+async def test_watermark_persists_failed_changes_without_error_messages():
+    """索引水位持久化失败引用、版本和错误类型，不保存原始异常内容。
+
+    @author 称霸幼儿园
+    """
+    client = MagicMock()
+    client.indices.exists = AsyncMock(return_value=True)
+    client.index = AsyncMock()
+    store = ElasticsearchKnowledgeStore(client)
+    failures = [{
+        "ref": "doc:7",
+        "content_version": "c1",
+        "meta_version": "m1",
+        "error_type": "PdfParseLimitError",
+        "failed_at": "2026-11-29T10:00:00+00:00",
+    }]
+
+    await store.save_watermark(8, 7, "2026-11-29T10:00:00+00:00", None, "PdfParseLimitError", failures)
+
+    assert client.index.await_args.kwargs["index"] == META_INDEX
+    assert client.index.await_args.kwargs["id"] == META_CURSOR_DOC_ID
+    document = client.index.await_args.kwargs["document"]
+    assert document["failed_changes"] == failures
+    assert document["failed_changes_count"] == 1
+    assert "message" not in document["failed_changes"][0]
+
+
 async def test_incremental_store_failure_preserves_cursor_success_time_and_doc_status():
     """存储失败不提交游标或已索引状态，并保留最后成功时间供重试使用。
 
@@ -832,6 +1381,115 @@ async def test_incremental_store_failure_preserves_cursor_success_time_and_doc_s
     assert recovered["last_error_type"] is None
     assert recovered["lag_records"] == 0
     assert recovered["last_success_at"] > last_success
+
+
+async def test_reconcile_isolates_pdf_failure_and_clears_it_after_recovery():
+    """对账隔离坏 PDF、继续索引正常文档，并在后续解析成功时清除失败水位。
+
+    @author 称霸幼儿园
+    """
+    pipeline, knowledge, _files, store = _regression_pipeline()
+    failed_doc = _doc("doc:7", "doc", 7)
+    normal_note = _doc("note:8", "note", 8)
+    knowledge.export_docs["doc"] = [failed_doc]
+    knowledge.export_docs["note"] = [normal_note]
+    parsed = ParsedDocument(sections=[ParsedSection(text="正文")], extractor_version=PDF_EXTRACTOR_VERSION)
+
+    async def extract_with_one_bad_pdf(doc, _runtime):
+        """仅让指定资料解析失败，其他实体正常返回。"""
+        if doc.ref == failed_doc.ref:
+            raise PdfParseLimitError()
+        return parsed
+
+    pipeline._adapter.extract_document = extract_with_one_bad_pdf
+    first = await pipeline.run_reconcile()
+
+    assert first["failed"] == 1
+    assert first["indexed"] == 1
+    assert normal_note.ref in store.items["kn_item_v1"]
+    assert failed_doc.ref not in store.items["kn_item_v1"]
+    failed = await pipeline.watermark()
+    assert failed["failed_changes_count"] == 1
+    assert failed["failed_changes"][0]["ref"] == failed_doc.ref
+    assert failed["failed_changes"][0]["kb_id"] == 10
+    assert failed["last_error_type"] == "PdfParseLimitError"
+
+    pipeline._adapter.extract_document = AsyncMock(return_value=parsed)
+    second = await pipeline.run_reconcile()
+
+    assert second["failed"] == 0
+    assert second["indexed"] == 1
+    assert second["skipped"] == 1
+    recovered = await pipeline.watermark()
+    assert recovered["failed_changes"] == []
+    assert recovered["failed_changes_count"] == 0
+    assert recovered["last_error_type"] is None
+
+
+async def test_rebuild_isolates_pdf_failure_and_commits_failed_status_after_activation():
+    """重建隔离坏 PDF、提交正常文档，并在激活后回写资料失败状态和失败水位。
+
+    @author 称霸幼儿园
+    """
+    pipeline, knowledge, _files, store = _regression_pipeline()
+    failed_doc = _doc("doc:7", "doc", 7)
+    normal_doc = _doc("doc:8", "doc", 8)
+    knowledge.export_docs["doc"] = [failed_doc, normal_doc]
+    knowledge.changes_pages = [KnowledgeChangePage(changes=[], nextCursor=0, latestCursor=12)]
+    parsed = ParsedDocument(sections=[ParsedSection(text="正文")], extractor_version=PDF_EXTRACTOR_VERSION)
+
+    async def extract_with_one_bad_pdf(doc, _runtime):
+        """仅让指定资料在重建期间解析失败。"""
+        if doc.ref == failed_doc.ref:
+            raise PdfParseLimitError()
+        return parsed
+
+    observed = []
+
+    async def observe_status(doc_id, status):
+        """记录状态回写时的激活版本与已提交游标。"""
+        observed.append((doc_id, status, store.active_meta["version"], store.cursor))
+
+    knowledge.update_doc_index_status = observe_status
+    pipeline._adapter.extract_document = extract_with_one_bad_pdf
+    pipeline._logger.info = MagicMock()
+
+    assert await pipeline.run_rebuild() == 1
+
+    assert normal_doc.ref in store.items["kn_item_v1"]
+    assert failed_doc.ref not in store.items["kn_item_v1"]
+    assert {(doc_id, status) for doc_id, status, _version, _cursor in observed} == {
+        (7, DOC_STATUS_FAILED),
+        (8, DOC_STATUS_INDEXED),
+    }
+    assert all(version == 1 and cursor == 12 for _doc_id, _status, version, cursor in observed)
+    assert pipeline._logger.info.call_args.args[5]["failed"] == 1
+    watermark = await pipeline.watermark()
+    assert watermark["failed_changes_count"] == 1
+    assert [item["ref"] for item in watermark["failed_changes"]] == [failed_doc.ref]
+    assert watermark["last_error_type"] == "PdfParseLimitError"
+
+
+async def test_rebuild_pdf_failure_does_not_publish_status_when_later_store_write_fails():
+    """坏 PDF 后的基础设施失败仍中止重建，且任何资料状态都不会提前回写。
+
+    @author 称霸幼儿园
+    """
+    pipeline, knowledge, _files, store = _regression_pipeline()
+    failed_doc = _doc("doc:7", "doc", 7)
+    store_failure_doc = _doc("doc:9", "doc", 9)
+    knowledge.export_docs["doc"] = [failed_doc, store_failure_doc]
+    store.fail_on_ref = store_failure_doc.ref
+    parsed = ParsedDocument(sections=[ParsedSection(text="正文")], extractor_version=PDF_EXTRACTOR_VERSION)
+    pipeline._adapter.extract_document = AsyncMock(side_effect=[PdfParseLimitError(), parsed])
+
+    with pytest.raises(RuntimeError, match="injected_store_failure"):
+        await pipeline.run_rebuild()
+
+    assert knowledge.status_updates == []
+    assert store.active_meta is None
+    assert store.cursor == 0
+    assert store.cleaned_indices == [("kn_item_v1", "kn_chunk_v1")]
 
 
 async def test_reconcile_preserves_scanned_pdf_status_on_second_round():

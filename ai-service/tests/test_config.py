@@ -24,6 +24,7 @@ def test_ocr_settings_default_disabled_and_read_nacos_names():
         "ocr-render-scale": 2.0,
     })
     assert IndexerRuntimeSettings().ocr_enabled is False
+    assert IndexerRuntimeSettings().ocr_max_memory_mb == 6144
     assert settings.ocr_enabled is True
     assert (settings.ocr_timeout_s, settings.ocr_max_memory_mb, settings.ocr_max_pages) == (120, 2048, 200)
     assert (settings.ocr_max_regions_per_page, settings.ocr_render_scale) == (100, 2.0)

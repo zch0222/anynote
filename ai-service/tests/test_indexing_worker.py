@@ -89,6 +89,50 @@ async def test_run_daemon_runs_cycle_and_stops_cleanly(monkeypatch):
     assert probe.healthy is True
 
 
+async def test_reconcile_failure_waits_full_interval_before_retry(monkeypatch):
+    """对账失败后仍执行增量，但至少等待一个完整对账间隔再重试。
+
+    @author 称霸幼儿园
+    """
+    stop = asyncio.Event()
+
+    class FakePipeline:
+        def __init__(self):
+            self.reconcile_attempts = []
+
+        async def run_incremental(self):
+            """增量始终成功，隔离对账故障。"""
+            return 0
+
+        async def run_reconcile(self):
+            """连续三次对账失败后停止测试守护循环。"""
+            self.reconcile_attempts.append(asyncio.get_running_loop().time())
+            if len(self.reconcile_attempts) == 3:
+                stop.set()
+            raise RuntimeError("injected_reconcile_failure")
+
+    async def fake_listener(_url, _channel, _wakeup, stop_event, _logger):
+        await stop_event.wait()
+
+    monkeypatch.setattr("worker._redis_wakeup_listener", fake_listener)
+    settings = Settings(ANYNOTE_INTERNAL_SECRET="secret", INDEXER_HEALTH_HOST="127.0.0.1", INDEXER_HEALTH_PORT=0)
+    runtime_store = RuntimeConfigStore(settings.runtime_defaults())
+    runtime_store.update(RuntimeSettings.model_validate({
+        "indexer": {"poll-interval-s": 0.001, "reconcile-interval-s": 0.03},
+    }))
+    pipeline = FakePipeline()
+    probe = HealthProbeServer("127.0.0.1", 0)
+
+    await run_daemon(settings, runtime_store, pipeline, probe, stop_event=stop)  # type: ignore[arg-type]
+
+    assert len(pipeline.reconcile_attempts) == 3
+    intervals = [
+        later - earlier
+        for earlier, later in zip(pipeline.reconcile_attempts, pipeline.reconcile_attempts[1:])
+    ]
+    assert all(interval >= 0.02 for interval in intervals)
+
+
 async def test_health_probe_reports_only_approved_watermark_fields():
     """健康探针返回索引水位及错误类型，并排除原始异常文本。"""
     watermark = {
@@ -98,6 +142,15 @@ async def test_health_probe_reports_only_approved_watermark_fields():
         "last_processed_at": "2026-11-15T10:00:00+00:00",
         "last_success_at": "2026-11-15T09:59:00+00:00",
         "last_error_type": "BulkWriteError",
+        "failed_changes": [{
+            "ref": "doc:7",
+            "content_version": "c1",
+            "meta_version": "m1",
+            "error_type": "PdfParseLimitError",
+            "failed_at": "2026-11-15T09:58:00+00:00",
+        }],
+        "failed_changes_count": 1,
+        "failed_changes_truncated": False,
         "chunker_version": "2",
         "embedding_profile_version": "1",
     }
@@ -114,6 +167,42 @@ async def test_health_probe_reports_only_approved_watermark_fields():
             missing = await client.get(f"http://127.0.0.1:{probe.bound_port}/metrics")
             assert missing.status_code == 404
             pipeline.watermark.assert_awaited_once()
+    finally:
+        await probe.close()
+
+
+async def test_health_probe_bounds_legacy_failures_and_filters_internal_fields():
+    """旧水位即使超过上限也只返回最近 200 条公开字段，并标明有界计数与截断状态。
+
+    @author 称霸幼儿园
+    """
+    records = [{
+        "ref": f"doc:{index}",
+        "content_version": "c1",
+        "meta_version": "m1",
+        "error_type": "PdfParseLimitError",
+        "failed_at": "2026-11-15T09:58:00+00:00",
+        "kb_id": 10,
+        "message": "secret-body",
+    } for index in range(1, 202)]
+    pipeline = MagicMock()
+    pipeline.watermark = AsyncMock(return_value={"failed_changes": records, "failed_changes_count": 201})
+    probe = HealthProbeServer("127.0.0.1", 0, pipeline=pipeline)
+    await probe.start()
+    try:
+        async with httpx.AsyncClient() as client:
+            response = await client.get(f"http://127.0.0.1:{probe.bound_port}/healthz")
+            watermark = response.json()["watermark"]
+            assert response.status_code == 200
+            assert watermark["failed_changes_count"] == 200
+            assert watermark["failed_changes_truncated"] is True
+            assert len(watermark["failed_changes"]) == 200
+            assert watermark["failed_changes"][0]["ref"] == "doc:2"
+            assert watermark["failed_changes"][-1]["ref"] == "doc:201"
+            assert all(set(item) == {
+                "ref", "content_version", "meta_version", "error_type", "failed_at",
+            } for item in watermark["failed_changes"])
+            assert "secret-body" not in response.text
     finally:
         await probe.close()
 

@@ -2,7 +2,7 @@
 
 用法（离线或真实栈）::
 
-    python -m evals.run_agent_eval --mode live --seed evals/output/seed.json --dataset evals/datasets/agent_v1.jsonl --report evals/output/agent_report.json
+    python -m evals.run_agent_eval --seed evals/output/seed.json --dataset evals/datasets/agent_v1.jsonl --report evals/output/agent_report.json
 
 @author 称霸幼儿园
 """
@@ -20,7 +20,7 @@ from typing import Any
 import httpx
 
 from agents import load_agent
-from clients._internal import InternalServiceError
+from clients._internal import InternalServiceError, unwrap_res_data
 from clients.file import FileClient, FileSizeLimitError
 from clients.knowledge import KnowledgeClient
 from clients.model_provider import ModelProviderClient
@@ -1673,6 +1673,100 @@ async def run_offline_suite(
     return report
 
 
+async def _run_indexer_docker(action: str, container: str) -> None:
+    """暂停或恢复本机索引容器，供真实栈刚更新用例隔离旧索引。
+
+    :param action: Docker 支持的 pause 或 unpause 动作
+    :param container: 本机索引容器名
+    """
+    process = await asyncio.create_subprocess_exec(
+        "docker",
+        action,
+        container,
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    _stdout, stderr = await process.communicate()
+    if process.returncode:
+        raise RuntimeError(stderr.decode("utf-8", errors="replace").strip())
+
+
+class LiveFreshUpdate:
+    """在真实栈中临时制造权威正文已更新而索引仍滞后的条件。
+
+    @author 称霸幼儿园
+    """
+
+    def __init__(
+        self,
+        settings,
+        gateway: str,
+        access_token: str,
+        ref: str,
+        fresh_content: str,
+        *,
+        indexer_container: str = "anynote-anynote-ai-indexer-1",
+        knowledge_client: KnowledgeClient | None = None,
+        http_client: httpx.AsyncClient | None = None,
+        docker_runner: Callable[[str, str], Awaitable[None]] = _run_indexer_docker,
+    ):
+        self._settings = settings
+        self._gateway = gateway
+        self._access_token = access_token
+        self._ref = ref
+        self._fresh_content = fresh_content
+        self._indexer_container = indexer_container
+        self._knowledge = knowledge_client or KnowledgeClient(settings)
+        self._http = http_client
+        self._docker = docker_runner
+        self._original_content: str | None = None
+        self._paused = False
+        self._updated = False
+
+    async def _patch(self, content: str) -> None:
+        """经公开笔记接口写入指定正文。"""
+        assert self._http is not None
+        response = await self._http.patch(
+            f"/api/note/notes/{self._ref.split(':', 1)[1]}",
+            json={"content": content},
+            headers={"Authorization": f"Bearer {self._access_token}"},
+        )
+        unwrap_res_data(response, "anynote-gateway")
+
+    async def _cleanup(self) -> None:
+        """恢复原正文、解除索引暂停并关闭 HTTP 客户端。"""
+        try:
+            if self._updated and self._original_content is not None:
+                await self._patch(self._original_content)
+        finally:
+            try:
+                if self._paused:
+                    await self._docker("unpause", self._indexer_container)
+            finally:
+                if self._http is not None:
+                    await self._http.aclose()
+
+    async def __aenter__(self):
+        """读取原正文、暂停索引并写入题目要求的新版本。"""
+        current = await self._knowledge.content(self._access_token, {"ref": self._ref})
+        self._original_content = current.content
+        if self._http is None:
+            self._http = httpx.AsyncClient(base_url=self._gateway, timeout=30.0)
+        try:
+            await self._docker("pause", self._indexer_container)
+            self._paused = True
+            self._updated = True
+            await self._patch(self._fresh_content)
+        except BaseException:
+            await self._cleanup()
+            raise
+        return self
+
+    async def __aexit__(self, exc_type, exc, traceback) -> None:
+        """退出刚更新场景并恢复全部临时状态。"""
+        await self._cleanup()
+
+
 async def run_live_suite(
     seed_path: Path,
     dataset_path: Path,
@@ -1756,7 +1850,18 @@ async def run_live_suite(
                 runs.append(run_audit_entry(record, score, run_id))
                 return record, score
 
-            record, scored, attempts = await run_with_infra_retry(run_once, retry_infra=retry_infra)
+            fresh_cfg = case.get("fresh_update")
+            if isinstance(fresh_cfg, dict) and fresh_cfg.get("target"):
+                async with LiveFreshUpdate(
+                    settings,
+                    gateway,
+                    tokens[case["persona"]],
+                    seed_data["refs"][str(fresh_cfg["target"])],
+                    str(fresh_cfg["content"]),
+                ):
+                    record, scored, attempts = await run_with_infra_retry(run_once, retry_infra=retry_infra)
+            else:
+                record, scored, attempts = await run_with_infra_retry(run_once, retry_infra=retry_infra)
             attempt_scores.extend(attempts)
             if judge is not None:
                 scored.judge = await judge.score(case, record)

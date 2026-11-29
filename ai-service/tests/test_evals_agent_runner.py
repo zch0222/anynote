@@ -3,10 +3,14 @@
 @author 称霸幼儿园
 """
 
+import asyncio
 import json
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 from pydantic import ValidationError
 
@@ -485,6 +489,108 @@ async def test_run_live_case_builds_run_id_and_audit_entry():
     keyword_audit = run_audit_entry(keyword_record, keyword_score, "eval-agent-agent-kw-inverted-1")
     assert keyword_audit["toolCalls"][0]["name"] == "kb_search"
     assert keyword_audit["citations"][0]["index"] == 1
+
+
+async def test_live_fresh_update_restores_content_and_unpauses_indexer():
+    """刚更新场景结束后恢复原正文，并按暂停、写入、恢复、解除暂停顺序清理。
+
+    @author 称霸幼儿园
+    """
+    knowledge = SimpleNamespace(content=AsyncMock(return_value=SimpleNamespace(content="old")))
+    http = SimpleNamespace(
+        patch=AsyncMock(return_value=httpx.Response(200, json={"code": "00000", "data": "ok"})),
+        aclose=AsyncMock(),
+    )
+    docker = AsyncMock()
+    context = runner.LiveFreshUpdate(
+        SimpleNamespace(),
+        "http://gateway",
+        "token",
+        "note:7",
+        "new",
+        knowledge_client=knowledge,
+        http_client=http,
+        docker_runner=docker,
+    )
+
+    async with context:
+        assert http.patch.await_args_list[0].kwargs["json"] == {"content": "new"}
+
+    assert http.patch.await_args_list[1].kwargs["json"] == {"content": "old"}
+    assert docker.await_args_list[0].args == ("pause", "anynote-anynote-ai-indexer-1")
+    assert docker.await_args_list[1].args == ("unpause", "anynote-anynote-ai-indexer-1")
+    http.aclose.assert_awaited_once()
+
+
+async def test_live_fresh_update_restores_after_failed_write():
+    """新版本写入失败时也尝试恢复原正文并解除索引暂停。
+
+    @author 称霸幼儿园
+    """
+    knowledge = SimpleNamespace(content=AsyncMock(return_value=SimpleNamespace(content="old")))
+    http = SimpleNamespace(
+        patch=AsyncMock(side_effect=[
+            RuntimeError("injected_write_failure"),
+            httpx.Response(200, json={"code": "00000", "data": "ok"}),
+        ]),
+        aclose=AsyncMock(),
+    )
+    docker = AsyncMock()
+    context = runner.LiveFreshUpdate(
+        SimpleNamespace(),
+        "http://gateway",
+        "token",
+        "note:7",
+        "new",
+        knowledge_client=knowledge,
+        http_client=http,
+        docker_runner=docker,
+    )
+
+    with pytest.raises(RuntimeError, match="injected_write_failure"):
+        async with context:
+            pass
+
+    assert http.patch.await_count == 2
+    assert http.patch.await_args_list[1].kwargs["json"] == {"content": "old"}
+    assert docker.await_args_list[-1].args == ("unpause", "anynote-anynote-ai-indexer-1")
+    http.aclose.assert_awaited_once()
+
+
+@pytest.mark.parametrize("interruption", [asyncio.CancelledError(), KeyboardInterrupt()])
+async def test_live_fresh_update_restores_after_base_exception(interruption):
+    """取消或键盘中断发生在写入阶段时也恢复正文、索引容器和 HTTP 客户端。
+
+    @author 称霸幼儿园
+    """
+    knowledge = SimpleNamespace(content=AsyncMock(return_value=SimpleNamespace(content="old")))
+    http = SimpleNamespace(
+        patch=AsyncMock(side_effect=[
+            interruption,
+            httpx.Response(200, json={"code": "00000", "data": "ok"}),
+        ]),
+        aclose=AsyncMock(),
+    )
+    docker = AsyncMock()
+    context = runner.LiveFreshUpdate(
+        SimpleNamespace(),
+        "http://gateway",
+        "token",
+        "note:7",
+        "new",
+        knowledge_client=knowledge,
+        http_client=http,
+        docker_runner=docker,
+    )
+
+    with pytest.raises(type(interruption)):
+        async with context:
+            pass
+
+    assert http.patch.await_count == 2
+    assert http.patch.await_args_list[1].kwargs["json"] == {"content": "old"}
+    assert docker.await_args_list[-1].args == ("unpause", "anynote-anynote-ai-indexer-1")
+    http.aclose.assert_awaited_once()
 
 
 async def test_run_live_case_applies_read_max_chars_to_snapshot_copy(monkeypatch):

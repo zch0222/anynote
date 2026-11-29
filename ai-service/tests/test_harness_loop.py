@@ -5,6 +5,7 @@
 
 import asyncio
 
+from agents import load_agent
 from core.config import HarnessRuntimeSettings
 from harness.action.registry import ToolOutput, ToolRegistry, ToolSpec
 from harness.events import EventBus
@@ -141,6 +142,36 @@ async def test_no_progress_forces_final_answer_without_tools():
     assert run.force_finish is True
     assert model.calls[-1]["tools"] == []
     assert events[-1].data["outcome"] == "ANSWERED"
+
+
+async def test_knowledge_first_no_progress_allows_parameter_correction():
+    """知识检索首次无进展时允许修正参数或换法检索，第二次无进展才强制收束。
+
+    @author 称霸幼儿园
+    """
+    registry = ToolRegistry()
+
+    async def handler(_args, _action):
+        return ToolOutput("same")
+
+    registry.register(ToolSpec("search", "搜索", "搜索", SearchArgs, handler))
+    call = ToolCall(call_id="c1", name="search", arguments={"query": "q"})
+    model = ScriptedModel(
+        [
+            ScriptStep([ModelChunk(tool_calls=[call])]),
+            ScriptStep([ModelChunk(tool_calls=[call])]),
+            ScriptStep([ModelChunk(tool_calls=[call])]),
+            ScriptStep([ModelChunk(text_delta="收束", finish=True)]),
+        ]
+    )
+    run = make_run(["search"])
+    run.agent = load_agent("knowledge-retrieval")
+    events = await collect_events(make_harness(model, registry), run)
+
+    messages = [str(message) for call in model.calls for message in call["messages"]]
+    assert any("上一轮没有新增进展，请更换方法或参数" in message for message in messages)
+    assert not any("不再调用检索工具" in message for message in messages)
+    assert sum(event.type == "tool.finished" for event in events) == 3
 
 
 async def test_caller_cancellation_stops_model_and_finishes_cancelled():

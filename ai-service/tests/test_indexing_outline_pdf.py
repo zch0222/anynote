@@ -170,7 +170,7 @@ def test_mappings_include_outline_summary_and_task_members():
     assert item["content_mode"] == item["extractor_version"] == {"type": "keyword"}
     assert chunk["extraction_mode"] == chunk["source_region_id"] == {"type": "keyword"}
     assert INDEX_SCHEMA_VERSION == 4
-    assert PDF_EXTRACTOR_VERSION == "pdfplumber-pdfium-rapidocr-v1"
+    assert PDF_EXTRACTOR_VERSION == "pdfplumber-pdfium-rapidocr-v2"
 
 
 class _FakeIndices:

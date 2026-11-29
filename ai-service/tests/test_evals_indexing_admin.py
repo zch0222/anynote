@@ -213,6 +213,23 @@ def test_supplement_video_updates_owned_info_and_inserts_fixed_summary():
     ) for sql, params in connection.calls)
 
 
+def test_set_doc_acl_updates_only_owned_evaluation_document():
+    """共享资料 ACL 只更新指定用户、知识库和资料主键对应的一行。
+
+    @author 称霸幼儿园
+    """
+    connection = _FakeConnection()
+    database = FixtureDatabase(lambda: connection)
+
+    database.set_doc_acl(7, 3, 42, "77400", 3)
+
+    assert connection.committed is True
+    sql, params = connection.calls[-1]
+    assert sql.startswith("UPDATE n_doc SET permissions=%s, data_scope=%s")
+    assert "id=%s AND knowledge_base_id=%s AND create_by=%s AND is_delete=0" in sql
+    assert params == ("77400", 3, 7, 3, 42)
+
+
 def test_fixture_manifest_does_not_serialize_admin_credentials():
     """验收清单不序列化数据库或对象存储凭据。"""
     payload = json.loads(json.dumps(_manifest().__dict__))

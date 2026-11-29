@@ -213,6 +213,19 @@ class ElasticsearchKnowledgeStore:
                     "last_processed_at": {"type": "date"},
                     "last_success_at": {"type": "date"},
                     "last_error_type": {"type": "keyword"},
+                    "failed_changes_count": {"type": "long"},
+                    "failed_changes_truncated": {"type": "boolean"},
+                    "failed_changes": {
+                        "type": "object",
+                        "properties": {
+                            "ref": {"type": "keyword"},
+                            "content_version": {"type": "keyword"},
+                            "meta_version": {"type": "keyword"},
+                            "error_type": {"type": "keyword"},
+                            "failed_at": {"type": "date"},
+                            "kb_id": {"type": "long"},
+                        },
+                    },
                     "updated_at": {"type": "date"},
                 }
             },
@@ -237,7 +250,7 @@ class ElasticsearchKnowledgeStore:
     async def get_cursor(self) -> int:
         """读取持久化的增量变更游标。
 
-        :return: 上一次成功消费的变更 id，默认 0
+        :return: 上一次已消费的变更 id（含已隔离失败），默认 0
         """
         await self.ensure_meta_index()
         try:
@@ -250,19 +263,39 @@ class ElasticsearchKnowledgeStore:
             return 0
         return int((response.get("_source") or {}).get("cursor") or 0)
 
-    async def save_cursor(self, cursor: int) -> None:
-        """持久化最新增量消费游标。
+    async def save_cursor(
+        self,
+        cursor: int,
+        failed_changes: list[dict[str, Any]] | None = None,
+        last_error_type: str | None = None,
+        failed_changes_count: int | None = None,
+        failed_changes_truncated: bool = False,
+    ) -> None:
+        """持久化游标，并可原子提交当前隔离失败状态。
 
-        :param cursor: 已成功处理的最大变更 id
+        :param cursor: 已消费的最大变更 id（含已隔离失败）
+        :param failed_changes: 有界的文档失败记录；None 表示不更新失败字段
+        :param last_error_type: 最近隔离失败类型
+        :param failed_changes_count: 当前保留的失败引用条数
+        :param failed_changes_truncated: 是否发生过超限截断
         """
         await self.ensure_meta_index()
+        document: dict[str, Any] = {
+            "cursor": cursor,
+            "updated_at": datetime.now(UTC).isoformat(),
+        }
+        if failed_changes is not None:
+            records = list(failed_changes)
+            document["failed_changes"] = records
+            document["failed_changes_count"] = (
+                len(records) if failed_changes_count is None else failed_changes_count
+            )
+            document["failed_changes_truncated"] = bool(failed_changes_truncated) and bool(records)
+            document["last_error_type"] = last_error_type
         await self._client.update(
             index=META_INDEX,
             id=META_CURSOR_DOC_ID,
-            doc={
-                "cursor": cursor,
-                "updated_at": datetime.now(UTC).isoformat(),
-            },
+            doc=document,
             doc_as_upsert=True,
             refresh="wait_for",
         )
@@ -281,6 +314,9 @@ class ElasticsearchKnowledgeStore:
                     "last_processed_at": None,
                     "last_success_at": None,
                     "last_error_type": None,
+                    "failed_changes": [],
+                    "failed_changes_count": 0,
+                    "failed_changes_truncated": False,
                 }
             raise
         return dict((response or {}).get("_source") or {})
@@ -292,9 +328,23 @@ class ElasticsearchKnowledgeStore:
         last_processed_at: str,
         last_success_at: str | None,
         last_error_type: str | None,
+        failed_changes: list[dict[str, Any]] | None = None,
+        failed_changes_count: int | None = None,
+        failed_changes_truncated: bool = False,
     ) -> None:
-        """保存 source/processed 水位、处理时间和最近错误类型。"""
+        """保存索引水位、处理状态及已隔离的单文档失败记录。
+
+        :param latest_cursor: 权威源最新变更游标
+        :param processed_cursor: 已消费的变更游标
+        :param last_processed_at: 最近处理时间
+        :param last_success_at: 最近完整成功时间
+        :param last_error_type: 最近错误类型
+        :param failed_changes: 已隔离的文档失败记录
+        :param failed_changes_count: 当前保留的失败引用条数
+        :param failed_changes_truncated: 是否发生过超限截断
+        """
         await self.ensure_meta_index()
+        records = list(failed_changes or [])
         await self._client.index(
             index=META_INDEX,
             id=META_CURSOR_DOC_ID,
@@ -305,6 +355,11 @@ class ElasticsearchKnowledgeStore:
                 "last_processed_at": last_processed_at,
                 "last_success_at": last_success_at,
                 "last_error_type": last_error_type,
+                "failed_changes": records,
+                "failed_changes_count": (
+                    len(records) if failed_changes_count is None else failed_changes_count
+                ),
+                "failed_changes_truncated": bool(failed_changes_truncated) and bool(records),
                 "updated_at": datetime.now(UTC).isoformat(),
             },
             refresh="wait_for",

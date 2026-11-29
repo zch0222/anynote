@@ -14,6 +14,7 @@ import asyncio
 import json
 import re
 import secrets
+import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -79,6 +80,9 @@ def load_corpus(corpus_path: Path) -> dict[str, Any]:
     :return: 物化后的语料字典
     """
     corpus = json.loads(corpus_path.read_text(encoding="utf-8"))
+    for doc in corpus.get("docs", []):
+        if ("permissions" in doc) != ("dataScope" in doc):
+            raise ValueError("permissions 与 dataScope 必须同时配置。")
     notes = []
     for note in corpus.get("notes", []):
         materialized = dict(note)
@@ -236,6 +240,27 @@ async def _record_video_changes(settings: Settings, kb_id: int, item_id: int) ->
         unwrap_res_data(response, "anynote-note")
 
 
+async def _record_doc_change(settings: Settings, kb_id: int, doc_id: int) -> None:
+    """登记资料 ACL 更新对应的内部知识变更事件。
+
+    :param settings: 服务运行配置
+    :param kb_id: 知识库标识
+    :param doc_id: 资料主键
+    """
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        response = await client.post(
+            f"{settings.NOTE_SERVICE_URL.rstrip('/')}/internal/v1/knowledge/changes",
+            headers=internal_headers(settings),
+            json={
+                "entityType": "doc",
+                "entityId": doc_id,
+                "knowledgeBaseId": kb_id,
+                "operation": "UPDATE",
+            },
+        )
+        unwrap_res_data(response, "anynote-note")
+
+
 async def seed(
     gateway: str,
     corpus_path: Path,
@@ -360,6 +385,7 @@ async def seed(
                 {"content": rendered},
             )
 
+        db_client = database
         for doc_spec in corpus.get("docs", []):
             owner = personas[doc_spec["owner"]]
             pdf_bytes = build_corpus_pdf(doc_spec)
@@ -374,8 +400,26 @@ async def seed(
             doc_id = int(created["id"])
             entity_ids[doc_spec["key"]] = doc_id
             refs[doc_spec["key"]] = f"doc:{doc_id}"
+            if "permissions" in doc_spec and "dataScope" in doc_spec:
+                if db_client is None and with_supplements:
+                    from evals.indexing_admin import FixtureDatabase
 
-        db_client = database
+                    db_client = FixtureDatabase()
+                if db_client is None:
+                    print(
+                        "未提供数据库连接，跳过文档 ACL 设置；文档保持上传时的默认权限。",
+                        file=sys.stderr,
+                    )
+                else:
+                    db_client.set_doc_acl(
+                        doc_id,
+                        kb_ids[doc_spec["kb"]],
+                        owner["userId"],
+                        doc_spec["permissions"],
+                        int(doc_spec["dataScope"]),
+                    )
+                    await _record_doc_change(cfg, kb_ids[doc_spec["kb"]], doc_id)
+
         for mooc in corpus.get("moocs", []):
             owner = personas[mooc["owner"]]
             kb_id = kb_ids[mooc["kb"]]
@@ -457,7 +501,7 @@ async def seed(
                         if summary_key:
                             skipped_supplements.append(f"summary:{summary_key}")
 
-        now = int(time.time() * 1000)
+        now = int(time.time() * 1000) - 1000
         for task in corpus.get("tasks", []):
             owner = personas[task["owner"]]
             created = await _call(

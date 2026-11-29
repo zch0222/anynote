@@ -236,7 +236,7 @@ class Harness:
                         ],
                         diagnostics={
                             **base_report.diagnostics,
-                            **(citation_scan.trace_attributes() if citation_scan else {}),
+                            **(validated.citation_scan.trace_attributes() if validated.citation_scan else {}),
                         },
                     )
                     if not report.passed and not repair_exhausted:

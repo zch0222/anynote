@@ -21,7 +21,7 @@ from core.config import RuntimeConfigStore, Settings
 from core.logger import get_logger
 from indexing.es_store import ElasticsearchKnowledgeStore, build_es_client
 from indexing.models import MISSING_INTERNAL_SECRET_MESSAGE
-from indexing.pipeline import IndexingPipeline
+from indexing.pipeline import FAILED_CHANGE_LIMIT, IndexingPipeline
 from models.openai_compatible import OpenAICompatibleAdapter
 
 
@@ -96,12 +96,35 @@ class HealthProbeServer:
                         watermark = await self._pipeline.watermark()
                         allowed_fields = (
                             "processed_cursor", "latest_cursor", "lag_records",
-                            "last_processed_at", "last_success_at", "last_error_type",
+                            "last_processed_at", "last_success_at", "last_error_type", "failed_changes",
+                            "failed_changes_count", "failed_changes_truncated",
                             "chunker_version", "embedding_profile_version",
                         )
-                        payload["watermark"] = {
-                            key: watermark.get(key) for key in allowed_fields
-                        }
+                        projected = {key: watermark.get(key) for key in allowed_fields}
+                        record_fields = ("ref", "content_version", "meta_version", "error_type", "failed_at")
+                        raw_records = [
+                            record
+                            for record in list(watermark.get("failed_changes") or [])
+                            if isinstance(record, dict)
+                        ]
+                        overflowed = len(raw_records) > FAILED_CHANGE_LIMIT
+                        projected["failed_changes"] = [
+                            {key: record.get(key) for key in record_fields}
+                            for record in raw_records[-FAILED_CHANGE_LIMIT:]
+                        ]
+                        projected["failed_changes_count"] = len(projected["failed_changes"])
+                        raw_truncated = watermark.get("failed_changes_truncated")
+                        if isinstance(raw_truncated, bool):
+                            truncated = raw_truncated or overflowed
+                        else:
+                            raw_count = watermark.get("failed_changes_count")
+                            truncated = overflowed or (
+                                isinstance(raw_count, int)
+                                and not isinstance(raw_count, bool)
+                                and raw_count > len(projected["failed_changes"])
+                            )
+                        projected["failed_changes_truncated"] = bool(truncated and projected["failed_changes"])
+                        payload["watermark"] = projected
                     except Exception as error:
                         healthy = False
                         payload["status"] = "unhealthy"
@@ -237,8 +260,10 @@ async def run_daemon(
                     logger.info("增量索引同步完成 processed=%d", count)
                 reconcile_interval = runtime_store.get().indexer.reconcile_interval_s
                 if reconcile_interval > 0 and (loop.time() - last_reconcile) >= reconcile_interval:
-                    await pipeline.run_reconcile()
-                    last_reconcile = loop.time()
+                    try:
+                        await pipeline.run_reconcile()
+                    finally:
+                        last_reconcile = loop.time()
             except Exception as error:
                 logger.error("增量索引执行失败: %s", error, exc_info=True)
                 probe.healthy = False

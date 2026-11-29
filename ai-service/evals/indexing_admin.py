@@ -229,6 +229,32 @@ class FixtureDatabase:
         cursor.execute(f"SELECT id FROM {table} WHERE {where}", params)
         return [int(row["id"]) for row in cursor.fetchall()]
 
+    def set_doc_acl(self, doc_id: int, kb_id: int, user_id: int, permissions: str, data_scope: int) -> None:
+        """为指定评测资料设置共享权限，避免把默认私有资料误作共享语料。
+
+        :param doc_id: 资料主键
+        :param kb_id: 知识库主键
+        :param user_id: 资料归属用户主键
+        :param permissions: 五位权限串
+        :param data_scope: 知识库数据范围
+        """
+        connection = self._connection_factory()
+        try:
+            with connection.cursor() as cursor:
+                updated = cursor.execute(
+                    "UPDATE n_doc SET permissions=%s, data_scope=%s "
+                    "WHERE id=%s AND knowledge_base_id=%s AND create_by=%s AND is_delete=0",
+                    (permissions, data_scope, doc_id, kb_id, user_id),
+                )
+                if updated != 1:
+                    raise ValueError
+            connection.commit()
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            self._close(connection)
+
     def doc_statuses(self, manifest) -> dict[int, int]:
         """读取本轮资料的真实索引状态。"""
         doc_ids = sorted({_entity_id(manifest, key) for key in manifest.refs if key.startswith("doc_")})

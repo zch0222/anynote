@@ -73,7 +73,7 @@ class IndexerRuntimeSettings(BaseModel):
     pdf_max_bytes: int = Field(default=50 * 1024 * 1024, ge=1024, le=500 * 1024 * 1024)
     ocr_enabled: bool = False
     ocr_timeout_s: float = Field(default=120.0, gt=0, le=600)
-    ocr_max_memory_mb: int = Field(default=2048, ge=256, le=8192)
+    ocr_max_memory_mb: int = Field(default=6144, ge=256, le=8192)
     ocr_max_pages: int = Field(default=200, ge=1, le=1000)
     ocr_max_regions_per_page: int = Field(default=100, ge=1, le=1000)
     ocr_render_scale: float = Field(default=2.0, gt=0, le=4)

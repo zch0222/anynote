@@ -56,8 +56,8 @@ CURRENT_DEFAULTS: dict[str, Any] = {
 MIN_GAIN = 0.05
 # OCR 渲染倍率并列判定：识别相似度与最佳值相差不超过 1 个百分点
 SIMILARITY_TOLERANCE = 0.01
-# 本机实测 OCR 子进程需要的内存上限；仓库默认值在这台机器上会让 OCR 超时
-OCR_MEMORY_MB = 8192
+# 本机实测 OCR 子进程虚拟地址空间峰值约 5.15GiB，保留余量后使用 6GiB 上限
+OCR_MEMORY_MB = 6144
 INDEX_ALIASES = ("ITEM_ALIAS", "CHUNK_ALIAS", "META_INDEX")
 
 

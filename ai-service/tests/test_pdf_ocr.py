@@ -5,11 +5,13 @@
 
 import queue
 
+import numpy as np
 import pytest
 
+from core.config import IndexerRuntimeSettings
 from indexing.chunking import chunk_sections
 from indexing.models import ParsedSection
-from indexing.parsers.ocr import OcrEngineError, OcrLine, normalize_ocr_result
+from indexing.parsers.ocr import OcrEngineError, OcrLine, _restore_ctc_spaces, normalize_ocr_result
 from indexing.parsers.pdf import (
     PdfLine,
     PdfParseError,
@@ -88,7 +90,7 @@ def test_scan_page_uses_full_page_ocr_and_keeps_page_metadata(monkeypatch):
     assert len(calls) == 1
     assert parsed.page_count == 1
     assert parsed.content_mode == "mixed"
-    assert parsed.extractor_version == "pdfplumber-pdfium-rapidocr-v1"
+    assert parsed.extractor_version == "pdfplumber-pdfium-rapidocr-v2"
     assert parsed.unextractable is False
     assert [(section.text, section.page_no, section.extraction_mode, section.source_region_id)
             for section in parsed.sections] == [("扫描正文", 1, "ocr", None)]
@@ -144,6 +146,39 @@ def test_region_limit_fails_instead_of_skipping_regions(monkeypatch):
     data = make_pdf_sample([{"text": "Layer text", "image": True}])
     with pytest.raises(PdfParseError):
         _extract(monkeypatch, data, ocr_max_regions_per_page=0)
+
+
+def _ctc_inputs(text: str, space_scores: dict[int, float]):
+    """构造指定字符边界空格概率的 CTC 预测。"""
+    characters = ["", *dict.fromkeys(text.replace(" ", "")), " "]
+    predictions = np.full((len(text) * 2 + 1, len(characters)), 1e-6)
+    predictions[:, 0] = 1.0
+    for index, char in enumerate(text):
+        column = index * 2 + 1
+        predictions[column, :] = 1e-6
+        predictions[column, characters.index(char)] = 1.0
+    for boundary, score in space_scores.items():
+        predictions[boundary * 2 + 2, -1] = score
+    return predictions, characters
+
+
+@pytest.mark.parametrize(
+    ("text", "space_scores", "expected"),
+    [
+        ("ABCD", {1: 0.01}, "AB CD"),
+        ("AB CD", {}, "AB CD"),
+        ("ABCD", {1: 0.0001}, "ABCD"),
+        ("甲乙丙丁", {1: 0.9}, "甲乙丙丁"),
+    ],
+)
+def test_ctc_probabilities_restore_only_confident_latin_spaces(text, space_scores, expected):
+    """CTC 概率只补高置信英文空格，不改变已有空格、低置信文本或中文。
+
+    @author 称霸幼儿园
+    """
+    predictions, characters = _ctc_inputs(text, space_scores)
+
+    assert _restore_ctc_spaces(text, predictions, characters) == expected
 
 
 def test_merge_pdf_lines_deduplicates_text_and_overlapping_ocr():
@@ -304,10 +339,32 @@ def test_real_rapidocr_reads_image_only_pdf_offline():
     )
 
     text = "\n".join(section.text for section in parsed.sections)
-    assert "Hello" in text
-    assert "Anynote" in text
+    assert "Hello Anynote" in text
     assert parsed.content_mode == "mixed"
     assert parsed.sections[0].extraction_mode == "ocr"
+
+
+@pytest.mark.parametrize(
+    "expected",
+    ["PROJECT TITANIUM", "CODE 7391", "DEADLINE NOV 30", "OWNER ALICE CHEN", "BUDGET 84000 USD"],
+)
+def test_real_rapidocr_restores_missing_latin_word_spaces(expected):
+    """真实 RapidOCR 丢失英文词间空格时按 CTC 空格概率恢复。
+
+    @author 称霸幼儿园
+    """
+    data = make_pdf_sample([{"imageText": expected}])
+
+    parsed = extract_pdf_sections_sync(
+        data,
+        timeout_s=60.0,
+        max_memory_mb=IndexerRuntimeSettings().ocr_max_memory_mb,
+        ocr_enabled=True,
+    )
+
+    text = "\n".join(section.text for section in parsed.sections)
+    assert expected in text
+    assert expected.replace(" ", "") not in text
 
 
 def test_ocr_engine_uses_bounded_onnx_threads(monkeypatch):

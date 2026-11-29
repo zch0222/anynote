@@ -9,7 +9,7 @@
       "name": "评测库甲",
       "members": [
         {"persona": "bob", "permissions": 2},
-        {"persona": "charlie", "permissions": 1}
+        {"persona": "charlie", "permissions": 3}
       ]
     },
     {
@@ -185,6 +185,8 @@
       "owner": "alice",
       "filename": "arch_guide_v2.pdf",
       "title": "arch_guide_v2.pdf",
+      "permissions": "77400",
+      "dataScope": 3,
       "kind": "text_multipage",
       "pages": [
         {

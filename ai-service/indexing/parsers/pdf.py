@@ -41,7 +41,7 @@ LINE_TOLERANCE = 3.0
 SECTION_PATH_SEPARATOR = " / "
 DUPLICATE_OVERLAP_RATIO = 0.50
 DUPLICATE_SIMILARITY = 0.85
-PDF_EXTRACTOR_VERSION = "pdfplumber-pdfium-rapidocr-v1"
+PDF_EXTRACTOR_VERSION = "pdfplumber-pdfium-rapidocr-v2"
 
 ExtractionMode = Literal["text", "ocr", "none"]
 
