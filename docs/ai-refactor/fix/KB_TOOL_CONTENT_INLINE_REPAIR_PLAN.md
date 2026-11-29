@@ -1,7 +1,7 @@
 # 知识工具正文内联审查问题修复方案
 
 > 文档版本：v1.2 | 创建：2026-11-28 | 修订：2026-11-28（实施与验收）
-> 状态：**已实施；定向 145 条通过，第二次全量 578 passed、21 skipped；真实模型与真实栈 e2e 未验证**
+> 状态：**已实施；定向 145 条通过，第二次全量 578 passed、21 skipped；真实模型重放与真实栈 e2e 已于 2026-11-29 通过（见 [AI 里程碑 M16.8 B 验收记录](../AI_MILESTONES.md#m168-b-验收记录2026-11-29)）**
 > 验收记录：[AI_MILESTONES.md](../AI_MILESTONES.md)
 > 审查依据：[refuter.md](../../report/fix-kb-read/refuter.md)（5 条 Important 均 CONFIRMED，另含 1 条 Pre-existing 安全问题）
 > 被修复契约：[2026-11-28-kb-tool-content-inline.md](../../../.claude/openspec/changes/2026-11-28-kb-tool-content-inline.md)
