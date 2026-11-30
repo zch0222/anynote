@@ -361,7 +361,7 @@ async def test_real_reconcile_repairs_corruption_and_second_run_has_no_repairs(i
     knowledge.export_docs["note"] = docs
     assert await pipeline.run_rebuild() == 4
     active = await store.get_active_meta()
-    item_index, chunk_index = active["item_index"], active["chunk_index"]
+    _item_index, chunk_index = active["item_index"], active["chunk_index"]
     rows = (await client.search(index=chunk_index, size=100))["hits"]["hits"]
     by_key = {row["_source"]["item_key"]: row for row in rows}
     await client.delete(index=chunk_index, id=by_key["note:1"]["_id"], refresh=True)
@@ -382,6 +382,58 @@ async def test_real_reconcile_repairs_corruption_and_second_run_has_no_repairs(i
     assert second == {"indexed": 0, "meta_updated": 0, "skipped": 4, "deleted": 0, "unextractable": 0, "failed": 0}
 
 
+async def test_legacy_cursor_fields_are_filtered_and_removed_by_watermark_write(isolated_es):
+    """真实 ES 旧失败字段不参与内部投影，并被下一次纯水位写入覆盖。
+
+    @author 称霸幼儿园
+    """
+    client, _proxy, store, _prefix = isolated_es
+    await store.ensure_meta_index()
+    await client.index(
+        index=es_module.META_INDEX,
+        id=es_module.META_CURSOR_DOC_ID,
+        document={
+            "cursor": 4,
+            "latest_cursor": 4,
+            "lag_records": 0,
+            "last_processed_at": "2026-11-29T10:00:00+00:00",
+            "last_success_at": "2026-11-29T09:00:00+00:00",
+            "last_error_type": "OldError",
+            "failed_changes": [{"ref": "doc:7", "failed_at": None}],
+            "failed_changes_count": 1,
+            "failed_changes_truncated": True,
+            "updated_at": "2026-11-29T10:00:00+00:00",
+        },
+        refresh="wait_for",
+    )
+    knowledge = StubKnowledgeClient()
+    pipeline, _files = _pipeline(store, knowledge)
+
+    projected = await pipeline.watermark()
+
+    assert set(projected) == {
+        "processed_cursor", "latest_cursor", "lag_records", "last_processed_at",
+        "last_success_at", "last_error_type", "chunker_version",
+        "embedding_profile_version", "pdf_extractor_version",
+    }
+    assert projected["last_error_type"] == "OldError"
+
+    await store.save_watermark(
+        4,
+        4,
+        "2026-11-30T00:00:00+00:00",
+        "2026-11-30T00:00:00+00:00",
+        None,
+    )
+
+    stored = (await client.get(index=es_module.META_INDEX, id=es_module.META_CURSOR_DOC_ID))["_source"]
+    assert set(stored) == {
+        "cursor", "latest_cursor", "lag_records", "last_processed_at",
+        "last_success_at", "last_error_type", "updated_at",
+    }
+    assert stored["last_error_type"] is None
+
+
 async def test_rebuild_failure_preserves_alias_cursor_and_cleans_attempt(isolated_es):
     """重建写入失败保留旧别名和游标、清理失败现场，重试后正常切换。"""
     client, proxy, store, prefix = isolated_es
@@ -391,7 +443,13 @@ async def test_rebuild_failure_preserves_alias_cursor_and_cleans_attempt(isolate
     knowledge.export_docs["note"] = [document]
     assert await pipeline.run_rebuild() == 1
     old_active = await store.get_active_meta()
-    await store.save_cursor(7)
+    await store.save_watermark(
+        7,
+        7,
+        "2026-11-30T00:00:00+00:00",
+        "2026-11-30T00:00:00+00:00",
+        None,
+    )
     knowledge.changes_pages = [KnowledgeChangePage(changes=[], next_cursor=0, latest_cursor=11)]
     knowledge.export_docs["note"] = [document.model_copy(update={"content_version": "c2", "body": "新正文"})]
     proxy.fault = "item_bulk"

@@ -21,7 +21,7 @@ from core.config import RuntimeConfigStore, Settings
 from core.logger import get_logger
 from indexing.es_store import ElasticsearchKnowledgeStore, build_es_client
 from indexing.models import MISSING_INTERNAL_SECRET_MESSAGE
-from indexing.pipeline import FAILED_CHANGE_LIMIT, IndexingPipeline
+from indexing.pipeline import IndexingPipeline
 from models.openai_compatible import OpenAICompatibleAdapter
 
 
@@ -95,36 +95,16 @@ class HealthProbeServer:
                     try:
                         watermark = await self._pipeline.watermark()
                         allowed_fields = (
-                            "processed_cursor", "latest_cursor", "lag_records",
-                            "last_processed_at", "last_success_at", "last_error_type", "failed_changes",
-                            "failed_changes_count", "failed_changes_truncated",
-                            "chunker_version", "embedding_profile_version",
+                            "processed_cursor",
+                            "latest_cursor",
+                            "lag_records",
+                            "last_processed_at",
+                            "last_success_at",
+                            "last_error_type",
+                            "chunker_version",
+                            "embedding_profile_version",
                         )
-                        projected = {key: watermark.get(key) for key in allowed_fields}
-                        record_fields = ("ref", "content_version", "meta_version", "error_type", "failed_at")
-                        raw_records = [
-                            record
-                            for record in list(watermark.get("failed_changes") or [])
-                            if isinstance(record, dict)
-                        ]
-                        overflowed = len(raw_records) > FAILED_CHANGE_LIMIT
-                        projected["failed_changes"] = [
-                            {key: record.get(key) for key in record_fields}
-                            for record in raw_records[-FAILED_CHANGE_LIMIT:]
-                        ]
-                        projected["failed_changes_count"] = len(projected["failed_changes"])
-                        raw_truncated = watermark.get("failed_changes_truncated")
-                        if isinstance(raw_truncated, bool):
-                            truncated = raw_truncated or overflowed
-                        else:
-                            raw_count = watermark.get("failed_changes_count")
-                            truncated = overflowed or (
-                                isinstance(raw_count, int)
-                                and not isinstance(raw_count, bool)
-                                and raw_count > len(projected["failed_changes"])
-                            )
-                        projected["failed_changes_truncated"] = bool(truncated and projected["failed_changes"])
-                        payload["watermark"] = projected
+                        payload["watermark"] = {key: watermark.get(key) for key in allowed_fields}
                     except Exception as error:
                         healthy = False
                         payload["status"] = "unhealthy"

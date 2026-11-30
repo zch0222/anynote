@@ -134,7 +134,7 @@ async def test_reconcile_failure_waits_full_interval_before_retry(monkeypatch):
 
 
 async def test_health_probe_reports_only_approved_watermark_fields():
-    """健康探针返回索引水位及错误类型，并排除原始异常文本。"""
+    """健康探针只返回八个白名单字段，并过滤旧失败记录和敏感文本。"""
     watermark = {
         "processed_cursor": 12,
         "latest_cursor": 15,
@@ -142,20 +142,18 @@ async def test_health_probe_reports_only_approved_watermark_fields():
         "last_processed_at": "2026-11-15T10:00:00+00:00",
         "last_success_at": "2026-11-15T09:59:00+00:00",
         "last_error_type": "BulkWriteError",
-        "failed_changes": [{
-            "ref": "doc:7",
-            "content_version": "c1",
-            "meta_version": "m1",
-            "error_type": "PdfParseLimitError",
-            "failed_at": "2026-11-15T09:58:00+00:00",
-        }],
-        "failed_changes_count": 1,
-        "failed_changes_truncated": False,
         "chunker_version": "2",
         "embedding_profile_version": "1",
     }
     pipeline = MagicMock()
-    pipeline.watermark = AsyncMock(return_value={**watermark, "last_error": "secret-body"})
+    pipeline.watermark = AsyncMock(return_value={
+        **watermark,
+        "pdf_extractor_version": "2",
+        "failed_changes": [{"ref": "doc:7", "failed_at": None, "message": "secret-body"}],
+        "failed_changes_count": 1,
+        "failed_changes_truncated": False,
+        "last_error": "secret-body",
+    })
     probe = HealthProbeServer("127.0.0.1", 0, pipeline=pipeline)
     await probe.start()
     try:
@@ -163,46 +161,12 @@ async def test_health_probe_reports_only_approved_watermark_fields():
             response = await client.get(f"http://127.0.0.1:{probe.bound_port}/healthz")
             assert response.status_code == 200
             assert response.json() == {"status": "ok", "watermark": watermark}
+            assert len(response.json()["watermark"]) == 8
             assert "secret-body" not in response.text
+            assert "doc:7" not in response.text
             missing = await client.get(f"http://127.0.0.1:{probe.bound_port}/metrics")
             assert missing.status_code == 404
             pipeline.watermark.assert_awaited_once()
-    finally:
-        await probe.close()
-
-
-async def test_health_probe_bounds_legacy_failures_and_filters_internal_fields():
-    """旧水位即使超过上限也只返回最近 200 条公开字段，并标明有界计数与截断状态。
-
-    @author 称霸幼儿园
-    """
-    records = [{
-        "ref": f"doc:{index}",
-        "content_version": "c1",
-        "meta_version": "m1",
-        "error_type": "PdfParseLimitError",
-        "failed_at": "2026-11-15T09:58:00+00:00",
-        "kb_id": 10,
-        "message": "secret-body",
-    } for index in range(1, 202)]
-    pipeline = MagicMock()
-    pipeline.watermark = AsyncMock(return_value={"failed_changes": records, "failed_changes_count": 201})
-    probe = HealthProbeServer("127.0.0.1", 0, pipeline=pipeline)
-    await probe.start()
-    try:
-        async with httpx.AsyncClient() as client:
-            response = await client.get(f"http://127.0.0.1:{probe.bound_port}/healthz")
-            watermark = response.json()["watermark"]
-            assert response.status_code == 200
-            assert watermark["failed_changes_count"] == 200
-            assert watermark["failed_changes_truncated"] is True
-            assert len(watermark["failed_changes"]) == 200
-            assert watermark["failed_changes"][0]["ref"] == "doc:2"
-            assert watermark["failed_changes"][-1]["ref"] == "doc:201"
-            assert all(set(item) == {
-                "ref", "content_version", "meta_version", "error_type", "failed_at",
-            } for item in watermark["failed_changes"])
-            assert "secret-body" not in response.text
     finally:
         await probe.close()
 
