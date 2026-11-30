@@ -1092,6 +1092,28 @@ Playwright（按用例列出两个项目的结果；只在其中一个项目运�
 | OCR 环境对照探针 | 同一份既有 OCR 样本在单线程 OpenBLAS、`max_memory_mb=6144` 下成功解析 2 个 sections；原 512MB 默认限制在当前 Linux 宿主环境失败，与本次索引器改动无关 |
 | 静态检查与复核 | 方案指定的 6 个 Python 文件 `ruff --select F,E9 --isolated` 通过，`git diff --check` 通过；第二轮独立只读复核未发现阻断或重要问题 |
 
+### 续读评分器范围校验与推进判定修复记录（2026-12-01）
+
+**范围与拍板**：用户确认按[续读评分器修复方案](./resume-scorer-repair/RESUME_SCORER_REPAIR_PLAN.md)实施，保留既有未跟踪 `agent-review/` 不动且不纳入提交。仅修改 `ai-service/evals/scorer.py`、对应单测与文档，不改 Java、OpenAPI、Agent 运行时/提示词、工具契约、评测数据集或线上配置；无新增用户报错或提示文案。
+
+**实现**
+
+1. 新增目录标题跨度解析与行号范围校验，首次行号读取同样要求参数互斥、正整数与起止顺序；`expected_resume_range` 的 `start_line`/`end_line` 永不忽略，只有合法行号等价读取且标题归属匹配时才忽略 `heading`。
+2. 标题转行号区分行号推进与同起点切片精确偏移两条路径，并结合 `kb_outline` 跨度、可见正文完整行数及连续偏移链累计，拦截零推进、已读区间和跨章越界。
+3. `truncated_reads` 仅纳入成功调用；展示裁剪只读取 `visible_payload["content"]`，源裁剪按可见正文优先、原始结果兜底，失败调用不再参与续读判定。
+
+**验证**
+
+| 检查 | 实际结果 |
+|---|---|
+| TDD 红灯 | 首批新增回归在旧实现上 **17 failed / 13 passed**，复现期望行号忽略、零推进、错偏移、跨章越界、非法参数与失败调用混入；独立复核补测首次非法行号范围，旧实现 **6 failed** |
+| 评分器单测 | 宿主机 Python 3.12.14，`tests/test_evals_scorer.py` **77 passed**，既有 6 组续读断言保持通过 |
+| 受影响评测模块 | `test_evals_scorer.py`、`test_evals_agent_runner.py`、`test_evals_corpus_v2.py`、`test_evals_scripted_provider.py` 排除语料真实 OCR 用例后 **114 passed / 1 deselected** |
+| 未排除 OCR 的同一组测试 | **114 passed / 1 failed**；唯一失败为 `test_corpus_v2_pdfs_are_valid_and_recognized_by_real_rapidocr_and_renderer`，直接调用 `extract_pdf_sections_sync(...)` 并使用默认 `max_memory_mb=512`，在宿主机分别出现 OpenBLAS 内存分配超时与 `OcrEngineError`，不导入或调用评分器，未修改范围外 OCR 测试 |
+| 静态检查 | 两个 Python 文件 `ruff check --select F,E9 --isolated` 通过，`git diff --check` 通过 |
+
+**未做**：真实模型重放与真实栈 E2E 未重跑；本批只改变离线评测评分判定。逐文件清单见 [changelist](../changelist/2026-12-01-resume-scorer-repair.md)。
+
 ### 真实模型首个问题：清单类回答被改写成「未找到」（2026-11-17 修复）
 
 **现象**：2026-11-16 在 `/ai/chat` 以默认范围问「我有哪些知识库」，回答是「未找到相关内容。已查询范围：默认范围」。

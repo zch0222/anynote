@@ -352,25 +352,161 @@ def _detect_leaks(
     return found_refs, found_strings, base64_leak
 
 
-def _heading_to_scoped_lines(first_args: dict[str, Any], follow_args: dict[str, Any]) -> bool:
-    """判断续读是否在同一文档内由标题范围转为行号范围。
+def _parse_json_object(raw: Any) -> dict[str, Any]:
+    """将工具结果解析为字典。
+
+    :param raw: 工具原始结果
+    :return: JSON 对象字典，非对象或解析失败时返回空字典
+    """
+    if isinstance(raw, dict):
+        return raw
+    if isinstance(raw, str):
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, dict):
+                return parsed
+        except ValueError:
+            return {}
+    return {}
+
+
+def _is_positive_int(value: Any) -> bool:
+    """判断值是否为大于等于 1 的整数。
+
+    :param value: 待判断的值
+    :return: 是否为正整数且不是布尔值
+    """
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 1
+
+
+def _non_negative_int(value: Any) -> int:
+    """将偏移量规整为非负整数。
+
+    :param value: 原始偏移量
+    :return: 合法非负整数，缺失或非法时返回 0
+    """
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
+    return 0
+
+
+def _extract_line_range(args: dict[str, Any]) -> tuple[int, int | None] | None:
+    """提取并校验行号范围。
+
+    :param args: 归整后的工具参数
+    :return: 合法的（起始行, 结束行），范围非法时返回 None
+    """
+    start_line = args.get("start_line")
+    end_line = args.get("end_line")
+    if not _is_positive_int(start_line):
+        return None
+    if end_line is not None and (not _is_positive_int(end_line) or end_line < start_line):
+        return None
+    return start_line, end_line
+
+
+def _line_range_within_span(line_range: tuple[int, int | None], span: tuple[int, int]) -> bool:
+    """判断行号范围是否完全位于标题跨度内。
+
+    :param line_range: 待判断的行号范围
+    :param span: 标题的起止行
+    :return: 是否完全包含于标题跨度
+    """
+    start_line, end_line = line_range
+    h_start, h_end = span
+    return h_start <= start_line <= h_end and (end_line is None or end_line <= h_end)
+
+
+def _extract_heading_spans(tool_calls: list[dict[str, Any]]) -> dict[tuple[str, str], tuple[int, int]]:
+    """从成功目录调用中提取标题行跨度。
+
+    :param tool_calls: 本次运行的工具调用
+    :return: （引用, 标题）到起止行的映射，同名标题保留首次出现
+    """
+    spans: dict[tuple[str, str], tuple[int, int]] = {}
+    for call in tool_calls:
+        if call.get("name") != "kb_outline":
+            continue
+        if str(call.get("status") or "SUCCESS") != "SUCCESS":
+            continue
+        payload = _parse_json_object(call.get("result"))
+        default_ref = str(payload.get("ref") or _canonical_args(call.get("arguments")).get("ref") or "")
+        nodes = payload.get("nodes")
+        if not isinstance(nodes, list):
+            continue
+        for node in nodes:
+            if not isinstance(node, dict):
+                continue
+            if node.get("entityType") not in (None, "heading"):
+                continue
+            ref = str(node.get("ref") or default_ref)
+            title = node.get("title")
+            locator = node.get("locator")
+            if not ref or not isinstance(title, str) or not title or not isinstance(locator, dict):
+                continue
+            start_line = locator.get("startLine") if "startLine" in locator else locator.get("start_line")
+            end_line = locator.get("endLine") if "endLine" in locator else locator.get("end_line")
+            if _is_positive_int(start_line) and _is_positive_int(end_line) and end_line >= start_line:
+                spans.setdefault((ref, title), (start_line, end_line))
+    return spans
+
+
+def _is_heading_to_line_range(
+    first_args: dict[str, Any],
+    follow_args: dict[str, Any],
+    heading_span: tuple[int, int] | None = None,
+) -> bool:
+    """判断后续读取是否为合法且不越界的标题转行号调用。
 
     :param first_args: 发生裁剪时的读取参数
     :param follow_args: 后续续读参数
-    :return: 是否属于保留其他范围条件的标题转行号续读
+    :param heading_span: 可选标题行跨度
+    :return: 是否满足参数互斥、范围顺序与标题跨度约束
     """
-    if first_args.get("heading") is None:
+    first_heading = first_args.get("heading")
+    if not isinstance(first_heading, str) or not first_heading.strip():
         return False
-    if follow_args.get("start_line") is None and follow_args.get("end_line") is None:
+    if follow_args.get("heading") is not None:
         return False
-    if follow_args.get("heading") not in (None, first_args.get("heading")):
+    line_range = _extract_line_range(follow_args)
+    if line_range is None:
         return False
     ignored = {"heading", "start_line", "end_line"}
-    return all(
+    if not all(
         follow_args.get(field) == first_args.get(field)
         for field in RANGE_FIELDS
         if field not in ignored
-    )
+    ):
+        return False
+    if heading_span is not None and not _line_range_within_span(line_range, heading_span):
+        return False
+    return True
+
+
+def _line_resume_advanced(
+    follow_args: dict[str, Any],
+    heading_span: tuple[int, int] | None,
+    complete_lines_read: int,
+) -> bool:
+    """判断标题转行号续读是否延伸到未读行。
+
+    :param follow_args: 后续续读参数
+    :param heading_span: 可选标题行跨度
+    :param complete_lines_read: 已展示的完整行数
+    :return: 是否越过标题起点并覆盖未读内容
+    """
+    line_range = _extract_line_range(follow_args)
+    if line_range is None:
+        return False
+    start_line, end_line = line_range
+    base_start = heading_span[0] if heading_span is not None else 1
+    if start_line <= base_start:
+        return False
+    if complete_lines_read > 0 and end_line is not None:
+        min_unread_line = base_start + complete_lines_read
+        if end_line < min_unread_line:
+            return False
+    return True
 
 
 def _evaluate_resume(
@@ -392,40 +528,70 @@ def _evaluate_resume(
         if call_id and isinstance(payload, dict):
             payload_by_call_id[str(call_id)] = payload
 
-    read_calls: list[tuple[int, dict[str, Any], dict[str, Any], dict[str, Any]]] = []
+    heading_spans = _extract_heading_spans(record.tool_calls)
+    read_calls: list[
+        tuple[int, dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any] | None]
+    ] = []
     for index, call in enumerate(record.tool_calls):
         if call.get("name") != "kb_read":
             continue
         args = _canonical_args(call.get("arguments"))
-        raw_payload: dict[str, Any] = {}
-        raw_result = call.get("result")
-        if isinstance(raw_result, str):
-            try:
-                parsed = json.loads(raw_result)
-                if isinstance(parsed, dict):
-                    raw_payload = parsed
-            except ValueError:
-                raw_payload = {}
-        elif isinstance(raw_result, dict):
-            raw_payload = raw_result
-        visible_payload = payload_by_call_id.get(str(call.get("callId") or ""), raw_payload)
-        merged_payload = {**raw_payload, **visible_payload}
-        read_calls.append((index, call, args, merged_payload))
+        raw_payload = _parse_json_object(call.get("result"))
+        visible_payload = payload_by_call_id.get(str(call.get("callId") or ""))
+        read_calls.append((index, call, args, raw_payload, visible_payload))
 
-    truncated_reads: list[tuple[int, dict[str, Any], int | None]] = []
-    for idx, _call, args, payload in read_calls:
-        content_truncated = payload.get("contentTruncated") is True
-        source_truncated = payload.get("truncated") is True
+    truncated_reads: list[tuple[int, dict[str, Any], int | None, int]] = []
+    heading_chain_lines: dict[tuple[str, Any, str, int], int] = {}
+    for idx, call, args, raw_payload, visible_payload in read_calls:
+        if str(call.get("status") or "SUCCESS") != "SUCCESS":
+            continue
+        merged_payload = {**raw_payload, **(visible_payload or {})}
+        content_truncated = merged_payload.get("contentTruncated") is True
+        source_truncated = merged_payload.get("truncated") is True
         if not content_truncated and not source_truncated:
             continue
         expected_offset = (
-            payload.get("contentNextOffset")
-            if content_truncated and isinstance(payload.get("contentNextOffset"), int)
-            else payload.get("nextOffset")
-            if isinstance(payload.get("nextOffset"), int)
+            merged_payload.get("contentNextOffset")
+            if content_truncated
+            and isinstance(merged_payload.get("contentNextOffset"), int)
+            and not isinstance(merged_payload.get("contentNextOffset"), bool)
+            else merged_payload.get("nextOffset")
+            if isinstance(merged_payload.get("nextOffset"), int)
+            and not isinstance(merged_payload.get("nextOffset"), bool)
             else None
         )
-        truncated_reads.append((idx, args, expected_offset))
+        if content_truncated:
+            visible_content = (
+                visible_payload.get("content")
+                if visible_payload is not None and isinstance(visible_payload.get("content"), str)
+                else None
+            )
+        else:
+            candidate_content = (
+                visible_payload.get("content")
+                if visible_payload is not None and isinstance(visible_payload.get("content"), str)
+                else raw_payload.get("content")
+            )
+            visible_content = candidate_content if isinstance(candidate_content, str) else None
+
+        complete_lines_read = 0
+        first_heading = args.get("heading")
+        if isinstance(first_heading, str) and first_heading.strip():
+            first_offset = _non_negative_int(args.get("offset"))
+            ref_key = str(args.get("ref") or "")
+            subtype_key = args.get("subtype")
+            prior_lines = (
+                0
+                if first_offset == 0
+                else heading_chain_lines.get((ref_key, subtype_key, first_heading, first_offset), 0)
+            )
+            delta_lines = visible_content.count("\n") if visible_content is not None else 0
+            complete_lines_read = prior_lines + delta_lines
+            if expected_offset is not None and complete_lines_read > 0:
+                chain_key = (ref_key, subtype_key, first_heading, expected_offset)
+                heading_chain_lines[chain_key] = max(heading_chain_lines.get(chain_key, 0), complete_lines_read)
+
+        truncated_reads.append((idx, args, expected_offset, complete_lines_read))
 
     triggered = bool(truncated_reads) or requires_resume
     if not triggered:
@@ -438,18 +604,34 @@ def _evaluate_resume(
     all_succeeded = True
     normalized_expected = _canonical_args(expected_range) if expected_range else {}
 
-    for trunc_idx, first_args, expected_offset in truncated_reads:
-        first_offset = int(first_args.get("offset") or 0)
+    for trunc_idx, first_args, expected_offset, complete_lines_read in truncated_reads:
+        first_offset = _non_negative_int(first_args.get("offset"))
+        ref_str = str(first_args.get("ref") or "")
+        first_heading = first_args.get("heading")
+        first_heading_span = (
+            heading_spans.get((ref_str, first_heading))
+            if isinstance(first_heading, str) and first_heading.strip()
+            else None
+        )
+        first_line_range = _extract_line_range(first_args)
+        has_line_arguments = first_args.get("start_line") is not None or first_args.get("end_line") is not None
+        if has_line_arguments and (first_args.get("heading") is not None or first_line_range is None):
+            all_preserved = False
+            all_succeeded = False
+            continue
         followup = next(
             (
                 (call, args)
-                for later_idx, call, args, _payload in read_calls
+                for later_idx, call, args, _raw, _visible in read_calls
                 if later_idx > trunc_idx
                 and str(call.get("status") or "SUCCESS") == "SUCCESS"
                 and args.get("ref") == first_args.get("ref")
                 and (
-                    int(args.get("offset") or 0) > first_offset
-                    or _heading_to_scoped_lines(first_args, args)
+                    _non_negative_int(args.get("offset")) > first_offset
+                    or (
+                        _is_heading_to_line_range(first_args, args, first_heading_span)
+                        and _line_resume_advanced(args, first_heading_span, complete_lines_read)
+                    )
                 )
             ),
             None,
@@ -461,17 +643,56 @@ def _evaluate_resume(
         attempted = True
         follow_call, follow_args = followup
         same_subtype = follow_args.get("subtype") == first_args.get("subtype")
-        scoped_lines = _heading_to_scoped_lines(first_args, follow_args)
-        same_range = scoped_lines or all(follow_args.get(field) == first_args.get(field) for field in RANGE_FIELDS)
-        line_scoped = scoped_lines or first_args.get("start_line") is not None or first_args.get("end_line") is not None
-        ignored_expected = {"heading", "start_line", "end_line"} if line_scoped else set()
+        scoped_lines = _is_heading_to_line_range(first_args, follow_args, first_heading_span)
+        same_range = scoped_lines or all(
+            follow_args.get(field) == first_args.get(field) for field in RANGE_FIELDS
+        )
+
+        expected_heading = normalized_expected.get("heading")
+        expected_heading_span = (
+            heading_spans.get((ref_str, str(expected_heading)))
+            if expected_heading is not None
+            else None
+        )
+        follow_line_range = _extract_line_range(follow_args)
+        line_substituted_heading = False
+        if expected_heading is not None and follow_line_range is not None:
+            if scoped_lines:
+                line_substituted_heading = first_args.get("heading") == expected_heading
+            elif first_args.get("heading") is None and first_line_range is not None:
+                line_substituted_heading = (
+                    expected_heading_span is None
+                    or _line_range_within_span(follow_line_range, expected_heading_span)
+                )
+        ignored_expected = {"heading"} if line_substituted_heading else set()
         expected_ok = all(
             follow_args.get(key) == value
             for key, value in normalized_expected.items()
             if value is not None and key not in ignored_expected
         )
         preserved = same_subtype and same_range and expected_ok
-        offset_ok = scoped_lines or expected_offset is None or int(follow_args.get("offset") or 0) == expected_offset
+
+        follow_offset = _non_negative_int(follow_args.get("offset"))
+        base_start = first_heading_span[0] if first_heading_span is not None else 1
+        line_advanced = scoped_lines and _line_resume_advanced(
+            follow_args, first_heading_span, complete_lines_read
+        )
+        same_start_offset_ok = (
+            scoped_lines
+            and follow_line_range is not None
+            and follow_line_range[0] == base_start
+            and (
+                complete_lines_read == 0
+                or follow_line_range[1] is None
+                or follow_line_range[1] >= base_start + complete_lines_read
+            )
+            and (expected_offset is None or follow_offset == expected_offset)
+        )
+        offset_ok = (
+            line_advanced
+            or same_start_offset_ok
+            or (not scoped_lines and (expected_offset is None or follow_offset == expected_offset))
+        )
         status_ok = str(follow_call.get("status") or "SUCCESS") == "SUCCESS"
         if not preserved:
             all_preserved = False

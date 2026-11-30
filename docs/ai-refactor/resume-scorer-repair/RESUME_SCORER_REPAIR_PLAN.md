@@ -1,7 +1,7 @@
 # 续读评分器范围校验与推进判定修复方案
 
-> 文档版本：v1.0 | 创建：2026-12-01
-> 状态：**草案（待拍板实施）**
+> 文档版本：v1.1 | 创建：2026-12-01 | 实施：2026-12-01
+> 状态：**已实施（评分器与回归测试完成；语料 OCR 用例受宿主机环境限制未通过）**
 > 触发审查依据：[refuter.md](../../../agent-review/m16-8-b-v1/refuter.md#L36)（[已确认 Important #8](../../../agent-review/m16-8-b-v1/refuter.md#L60)）、[reviewer.md](../../../agent-review/m16-8-b-v1/reviewer.md#L31)
 > 基线契约：[KB_TOOL_CONTENT_INLINE_REPAIR_PLAN.md](../fix/KB_TOOL_CONTENT_INLINE_REPAIR_PLAN.md)、[AI_MILESTONES.md](../AI_MILESTONES.md#L928)（M16.8 B `agent-long-read-resume` 与修复记录 L1051）、[`kb_read.py`](../../../ai-service/tools/knowledge/kb_read.py)、[`KnowledgeContentServiceImpl.java`](../../../services/note/src/main/java/com/anynote/note/service/impl/KnowledgeContentServiceImpl.java)
 > 范围：`ai-service/evals/scorer.py` 与 `ai-service/tests/test_evals_scorer.py`（及验收后对应文档同步）；**不改 Java 代码、OpenAPI、Agent 运行时/提示词、工具契约、评测数据集或线上配置**。
@@ -377,6 +377,7 @@ def _line_resume_advanced(
        truncated_reads.append((idx, args, expected_offset, complete_lines_read))
    ```
 3. **`followup` 候选匹配、范围校验与偏移校验**：
+   首次读取携带 `start_line`/`end_line` 时，必须先通过 `_extract_line_range` 且不得同时携带 `heading`；非法首次行号调用直接判失败，不能由后续同范围偏移递增绕过不变式 5。
    ```python
    for trunc_idx, first_args, expected_offset, complete_lines_read in truncated_reads:
        first_offset = _non_negative_int(first_args.get("offset"))
@@ -387,6 +388,12 @@ def _line_resume_advanced(
            if isinstance(first_heading, str) and first_heading.strip()
            else None
        )
+       first_line_range = _extract_line_range(first_args)
+       has_line_arguments = first_args.get("start_line") is not None or first_args.get("end_line") is not None
+       if has_line_arguments and (first_args.get("heading") is not None or first_line_range is None):
+           all_preserved = False
+           all_succeeded = False
+           continue
        followup = next(
            (
                (call, args)
@@ -426,7 +433,7 @@ def _line_resume_advanced(
        if expected_heading is not None and follow_line_range is not None:
            if scoped_lines:
                line_substituted_heading = first_args.get("heading") == expected_heading
-           elif first_args.get("heading") is None and _extract_line_range(first_args) is not None:
+           elif first_args.get("heading") is None and first_line_range is not None:
                line_substituted_heading = (
                    expected_heading_span is None
                    or _line_range_within_span(follow_line_range, expected_heading_span)
@@ -498,11 +505,12 @@ def _line_resume_advanced(
 | 6 | 有 `kb_outline`（第一章 `[3, 103]`）：标题首读裁剪后转 `startLine=3, endLine=103`（`offset=0`） | 不变式 2、3 | `resume_attempted is False`、`resume_range_preserved is False`、`resume_success is False` |
 | 7 | 有 `kb_outline`（第一章 `[3, 103]`）：标题首读裁剪后转 `startLine=3, endLine=103, offset=1200`（精确偏移）与 `offset=500`（错偏移） | 不变式 3 | 精确偏移：`preserved=True, success=True`；错偏移：`attempted=True, preserved=True, success=False` |
 | 8 | 有 `kb_outline`（第一章 `[3, 103]`）与 22 行可见正文：后续读 `startLine=5, endLine=20`（全在已读区间）vs `startLine=20, endLine=103`（合理重叠并推进） | 关联漏洞 3 / 不变式 2、6 | `5..20`：`preserved=False, success=False`；`20..103`：`preserved=True, success=True` |
-| 9 | 多次连续标题裁剪（`r1` 22 行 + `r2` 22 行）无目录跨度：后续读 `startLine=2, endLine=10`（仍落后于累计已读 44 行） | 关联漏洞 3 / D6 | `resume_range_preserved is False`、`resume_success is False` |
+| 9 | 多次连续标题裁剪（`r1` 22 行 + `r2` 22 行）无目录跨度：后续读 `startLine=2, endLine=10` 或 `endLine=30`（均落后于累计已读 44 行） | 关联漏洞 3 / D6 | `resume_range_preserved is False`、`resume_success is False`；`endLine=30` 用于区分累计与仅单次计数 |
 | 10 | 有 `kb_outline`（第一章 `[3, 103]`）：① 标题转行号越界读 `startLine=104, endLine=105`；② `initial_lines` 直接读 `startLine=104, endLine=105` 续读 | 关联漏洞 3 / 不变式 4 | 两种均 `resume_range_preserved is False`、`resume_success is False` |
 | 11 | `expected_resume_range` 期望「第一章」，模型首读「第二章」被裁剪后转 `startLine=105, endLine=105` | 关联漏洞 1 / 不变式 4 | `resume_range_preserved is False`、`resume_success is False` |
 | 12 | 非法/互斥行号参数：同时传 `heading` 与 `startLine`、只传 `endLine` 缺 `startLine`、`startLine=30, endLine=10`、`startLine=True` | 关联漏洞 2 / 不变式 5 | 均 `resume_range_preserved is False`、`resume_success is False` |
 | 13 | `contentTruncated=True` 但 `visible_payload` 仅含 5 行、而 `raw_payload` 含 50 行：后续读 `startLine=8, endLine=20` | D6 / 不变式 7 | 仅以可见 5 行为准（`min_unread_line=6 <= 20`），`preserved=True, success=True` |
+| 14 | 首次即行号读取使用非法范围（倒置、布尔、零、缺起点或标题与行号共存），后续同范围偏移递增 | 不变式 5 | `resume_attempted is False`、`resume_range_preserved is False`、`resume_success is False`；期望范围与非法范围相同也不放行 |
 
 ### 6.3 验证门禁命令
 
@@ -549,12 +557,14 @@ git diff --check
 
 只有同时满足以下全部条件，本次修复才算完成：
 
-- [ ] §6.2 新增回归用例在改实现前已确认先失败复现，改实现后全部通过。
-- [ ] `ignored_expected` 永不包含 `"start_line"` 或 `"end_line"`；`expected_resume_range` 中声明的行号范围在所有路径下均严格生效。
-- [ ] 标题首读裁剪后，无偏移推进且无有效行号推进的调用（含 `startLine=1, endLine=1`、同起点 `offset=0`、全落已读区间的行号调用）均被拦截，且不会劫持后续真正有效的续读。
-- [ ] 当运行记录包含 `kb_outline` 标题行跨度时，跨章读取、越界读取与错标题转行号均判 `resume_range_preserved=False, resume_success=False`。
+- [x] §6.2 新增回归用例在改实现前已确认先失败复现，改实现后全部通过。
+- [x] `ignored_expected` 永不包含 `"start_line"` 或 `"end_line"`；`expected_resume_range` 中声明的行号范围在所有路径下均严格生效。
+- [x] 标题首读裁剪后，无偏移推进且无有效行号推进的调用（含 `startLine=1, endLine=1`、同起点 `offset=0`、全落已读区间的行号调用）均被拦截，且不会劫持后续真正有效的续读。
+- [x] 当运行记录包含 `kb_outline` 标题行跨度时，跨章读取、越界读取与错标题转行号均判 `resume_range_preserved=False, resume_success=False`。
 - [ ] `test_evals_scorer.py` 既有 6 组断言与全部评测单测模块均通过，`ruff` 与 `git diff --check` 无告警。
-- [ ] 实施后按仓库规范同步文档与审计清单。
+- [x] 实施后按仓库规范同步文档与审计清单。
+
+> 验证说明：评分器 **77 passed**；四个受影响评测模块在排除语料真实 OCR 用例后 **114 passed**。未排除时唯一失败为 `test_corpus_v2_pdfs_are_valid_and_recognized_by_real_rapidocr_and_renderer`，该用例直接调用 `extract_pdf_sections_sync(...)` 并使用默认 `max_memory_mb=512`，在宿主机 Linux 环境分别出现 OpenBLAS 内存分配超时与 `OcrEngineError`；它不导入或调用本批修改的评分器，未按范围外问题顺手修改。`ruff` 与 `git diff --check` 通过。
 
 ---
 

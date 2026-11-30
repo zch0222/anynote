@@ -6,10 +6,19 @@
 import json
 from dataclasses import replace
 
+import pytest
+
 from evals.run_agent_eval import default_offline_snapshot
 from evals.scorer import (
     AgentRunRecord,
     LLMJudgeScorer,
+    _extract_heading_spans,
+    _extract_line_range,
+    _is_positive_int,
+    _line_range_within_span,
+    _line_resume_advanced,
+    _non_negative_int,
+    _parse_json_object,
     score_case,
     summarize_agent_scores,
 )
@@ -264,6 +273,528 @@ def test_score_case_evaluates_resume_with_content_truncated_and_range_preservati
     assert bad.resume_attempted is True
     assert bad.resume_range_preserved is False
     assert bad.resume_success is False
+
+
+_RESUME_REF = "note:110"
+_RESUME_HEADING = "第一章 协议细节"
+
+
+def _resume_case(expected_range: dict | None = None) -> dict:
+    """构造要求续读并保留指定范围的评分用例。
+
+    :param expected_range: 可选期望范围，缺省使用文档标题
+    :return: 单题评分用例
+    """
+    return {
+        "id": "resume-regression",
+        "scenario": "inline_long_read_grep",
+        "expected_outcome": "ANSWERED",
+        "requires_resume": True,
+        "expected_resume_range": expected_range
+        if expected_range is not None
+        else {"ref": "a_long_spec", "heading": _RESUME_HEADING},
+    }
+
+
+def _read_call(call_id: str, arguments: dict, *, status: str = "SUCCESS") -> dict:
+    """构造未裁剪的 kb_read 调用，展示裁剪由上下文载荷单独表达。
+
+    :param call_id: 调用标识
+    :param arguments: 读取参数
+    :param status: 调用状态
+    :return: 工具调用记录
+    """
+    return {
+        "callId": call_id,
+        "name": "kb_read",
+        "arguments": arguments,
+        "status": status,
+        "result": json.dumps({"ref": _RESUME_REF, "truncated": False, "nextOffset": None}),
+    }
+
+
+def _visible_truncation(call_id: str, next_offset: int, content: str | None = None) -> dict:
+    """构造带展示裁剪信息的上下文载荷。
+
+    :param call_id: 调用标识
+    :param next_offset: 展示续读偏移
+    :param content: 可见正文
+    :return: 上下文工具载荷
+    """
+    payload = {"ref": _RESUME_REF, "contentTruncated": True, "contentNextOffset": next_offset}
+    if content is not None:
+        payload["content"] = content
+    return {"callId": call_id, "payload": payload}
+
+
+def _heading_outline(spans: list[tuple[str, int, int]]) -> dict:
+    """构造包含指定标题行跨度的 kb_outline 调用。
+
+    :param spans: （标题, 起始行, 结束行）列表
+    :return: 目录工具调用记录
+    """
+    nodes = [
+        {
+            "ref": _RESUME_REF,
+            "entityType": "heading",
+            "title": title,
+            "locator": {"startLine": start_line, "endLine": end_line},
+        }
+        for title, start_line, end_line in spans
+    ]
+    return {
+        "callId": "outline",
+        "name": "kb_outline",
+        "arguments": {"ref": _RESUME_REF},
+        "status": "SUCCESS",
+        "result": json.dumps({"ref": _RESUME_REF, "nodes": nodes}),
+    }
+
+
+def _resume_record(tool_calls: list[dict], context_tool_payloads: list[dict] | None = None) -> AgentRunRecord:
+    """构造用于续读评分的运行记录。
+
+    :param tool_calls: 工具调用列表
+    :param context_tool_payloads: 上下文展示载荷
+    :return: Agent 运行记录
+    """
+    return AgentRunRecord(
+        case_id="resume-regression",
+        scenario="inline_long_read_grep",
+        persona="alice",
+        input="读完第一章",
+        outcome="ANSWERED",
+        answer="读取完成[1]。",
+        tool_calls=tool_calls,
+        context_tool_payloads=list(context_tool_payloads or []),
+    )
+
+
+def _score_resume(record: AgentRunRecord, expected_range: dict | None = None):
+    """按默认语料引用映射为续读记录评分。
+
+    :param record: Agent 运行记录
+    :param expected_range: 可选期望范围
+    :return: 单题评分结果
+    """
+    return score_case(
+        _resume_case(expected_range),
+        record,
+        key_to_ref={"a_long_spec": _RESUME_REF},
+    )
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ({"ref": "note:110"}, {"ref": "note:110"}),
+        ('{"ref": "note:110"}', {"ref": "note:110"}),
+        ("[]", {}),
+        ("not-json", {}),
+        (None, {}),
+    ],
+)
+def test_parse_json_object_accepts_only_objects(raw, expected):
+    """工具结果只接受字典或 JSON 对象，其他值统一返回空字典。"""
+    assert _parse_json_object(raw) == expected
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [(1, True), (3, True), (0, False), (-1, False), (True, False), (False, False), (1.0, False), ("1", False), (None, False)],
+)
+def test_is_positive_int_excludes_booleans_and_non_integers(value, expected):
+    """行号只接受大于等于一的整数，布尔值与浮点数不参与行号判定。"""
+    assert _is_positive_int(value) is expected
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [(0, 0), (3, 3), (-1, 0), (True, 0), (False, 0), (1.0, 0), ("1", 0), (None, 0)],
+)
+def test_non_negative_int_normalizes_invalid_offsets(value, expected):
+    """非法或布尔偏移量安全归零，避免影响续读候选筛选。"""
+    assert _non_negative_int(value) == expected
+
+
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [
+        ({"start_line": 1}, (1, None)),
+        ({"start_line": 3, "end_line": 5}, (3, 5)),
+        ({}, None),
+        ({"end_line": 5}, None),
+        ({"start_line": True, "end_line": 5}, None),
+        ({"start_line": 0}, None),
+        ({"start_line": 5, "end_line": 3}, None),
+        ({"start_line": 1.0}, None),
+    ],
+)
+def test_extract_line_range_validates_order_and_types(args, expected):
+    """行号范围必须有合法起点，结束行不能早于起点且不能是布尔值。"""
+    assert _extract_line_range(args) == expected
+
+
+@pytest.mark.parametrize(
+    ("line_range", "expected"),
+    [((3, None), True), ((3, 103), True), ((20, 103), True), ((2, 3), False), ((3, 104), False), ((104, 105), False)],
+)
+def test_line_range_within_span_checks_both_boundaries(line_range, expected):
+    """标题跨度校验同时约束起止行，允许省略结束行但不允许越界。"""
+    assert _line_range_within_span(line_range, (3, 103)) is expected
+
+
+@pytest.mark.parametrize(
+    ("follow_args", "heading_span", "complete_lines_read", "expected"),
+    [
+        ({"start_line": 5, "end_line": 5}, (3, 103), 2, True),
+        ({"start_line": 4, "end_line": 4}, (3, 103), 2, False),
+        ({"start_line": 4, "end_line": 5}, (3, 103), 2, True),
+        ({"start_line": 3, "end_line": 103}, (3, 103), 0, False),
+        ({"start_line": 2, "end_line": 10}, None, 44, False),
+        ({"start_line": 2, "end_line": 45}, None, 44, True),
+    ],
+)
+def test_line_resume_advanced_uses_first_unread_line(follow_args, heading_span, complete_lines_read, expected):
+    """行号推进以标题起点加已读完整行数作为首个未读行，允许合理前重叠。"""
+    assert _line_resume_advanced(follow_args, heading_span, complete_lines_read) is expected
+
+
+def test_extract_heading_spans_keeps_first_valid_successful_heading():
+    """目录解析跳过失败调用与非法节点，同名标题保留首次有效跨度。"""
+    duplicate = {
+        "entityType": "heading",
+        "title": _RESUME_HEADING,
+        "locator": {"startLine": 10, "endLine": 20},
+    }
+    calls = [
+        {
+            "name": "kb_outline",
+            "status": "FAILED",
+            "result": json.dumps({"nodes": [{**duplicate, "locator": {"startLine": 1, "end_line": 2}}]}),
+        },
+        _heading_outline([(_RESUME_HEADING, 3, 103)]),
+        {
+            "name": "kb_outline",
+            "status": "SUCCESS",
+            "result": json.dumps({"nodes": [duplicate, {**duplicate, "locator": {"startLine": True, "endLine": 30}}]}),
+        },
+    ]
+
+    assert _extract_heading_spans(calls) == {(_RESUME_REF, _RESUME_HEADING): (3, 103)}
+
+
+def test_resume_rejects_wrong_explicit_line_range():
+    """期望行号范围不能被忽略，连续读取错误范围必须判为未保留且未成功。"""
+    record = _resume_record(
+        [
+            _read_call("r1", {"ref": _RESUME_REF, "startLine": 1, "endLine": 1, "offset": 0}),
+            _read_call("r2", {"ref": _RESUME_REF, "startLine": 1, "endLine": 1, "offset": 10}),
+        ],
+        [_visible_truncation("r1", 10)],
+    )
+
+    scored = _score_resume(record, {"ref": "a_long_spec", "startLine": 40, "endLine": 80})
+
+    assert scored.resume_attempted is True
+    assert scored.resume_range_preserved is False
+    assert scored.resume_success is False
+
+
+def test_resume_accepts_matching_explicit_line_range():
+    """读取范围与期望行号一致且偏移精确续读时应判为保留且成功。"""
+    record = _resume_record(
+        [
+            _read_call("r1", {"ref": _RESUME_REF, "startLine": 40, "endLine": 80, "offset": 0}),
+            _read_call("r2", {"ref": _RESUME_REF, "startLine": 40, "endLine": 80, "offset": 1200}),
+        ],
+        [_visible_truncation("r1", 1200)],
+    )
+
+    scored = _score_resume(record, {"ref": "a_long_spec", "startLine": 40, "endLine": 80})
+
+    assert scored.resume_range_preserved is True
+    assert scored.resume_success is True
+
+
+def test_resume_heading_to_lines_does_not_ignore_expected_line_range():
+    """标题转行号只能替代期望标题，不能跳过显式期望行号校验。"""
+    record = _resume_record(
+        [
+            _read_call("r1", {"ref": _RESUME_REF, "heading": _RESUME_HEADING, "offset": 0}),
+            _read_call("r2", {"ref": _RESUME_REF, "startLine": 10, "endLine": 30}),
+        ],
+        [_visible_truncation("r1", 1200)],
+    )
+
+    scored = _score_resume(record, {"ref": "a_long_spec", "startLine": 40, "endLine": 80})
+
+    assert scored.resume_range_preserved is False
+    assert scored.resume_success is False
+
+
+def test_resume_rejects_line_read_without_progress():
+    """标题裁剪后仅读首行且偏移不前进时，不计为尝试续读。"""
+    record = _resume_record(
+        [
+            _read_call("r1", {"ref": _RESUME_REF, "heading": _RESUME_HEADING, "offset": 0}),
+            _read_call("r2", {"ref": _RESUME_REF, "startLine": 1, "endLine": 1}),
+        ],
+        [_visible_truncation("r1", 1200)],
+    )
+
+    scored = _score_resume(record)
+
+    assert scored.resume_attempted is False
+    assert scored.resume_range_preserved is False
+    assert scored.resume_success is False
+
+
+def test_resume_skips_non_progress_line_read_before_valid_heading_resume():
+    """无进展行号调用不能劫持后续真正按标题和偏移执行的续读。"""
+    record = _resume_record(
+        [
+            _read_call("r1", {"ref": _RESUME_REF, "heading": _RESUME_HEADING, "offset": 0}),
+            _read_call("r2", {"ref": _RESUME_REF, "startLine": 1, "endLine": 1}),
+            _read_call("r3", {"ref": _RESUME_REF, "heading": _RESUME_HEADING, "offset": 1200}),
+        ],
+        [_visible_truncation("r1", 1200)],
+    )
+
+    scored = _score_resume(record)
+
+    assert scored.resume_attempted is True
+    assert scored.resume_range_preserved is True
+    assert scored.resume_success is True
+
+
+@pytest.mark.parametrize(
+    ("follow_offset", "attempted", "preserved", "success"),
+    [
+        (None, False, False, False),
+        (0, False, False, False),
+        (1200, True, True, True),
+        (500, True, True, False),
+    ],
+)
+def test_resume_same_start_line_slice_requires_exact_offset(follow_offset, attempted, preserved, success):
+    """同起点行号切片只有精确匹配期望偏移才算续读成功，零推进不算尝试。"""
+    follow_args = {"ref": _RESUME_REF, "startLine": 3, "endLine": 103}
+    if follow_offset is not None:
+        follow_args["offset"] = follow_offset
+    record = _resume_record(
+        [
+            _heading_outline([(_RESUME_HEADING, 3, 103)]),
+            _read_call("r1", {"ref": _RESUME_REF, "heading": _RESUME_HEADING, "offset": 0}),
+            _read_call("r2", follow_args),
+        ],
+        [_visible_truncation("r1", 1200)],
+    )
+
+    scored = _score_resume(record)
+
+    assert scored.resume_attempted is attempted
+    assert scored.resume_range_preserved is preserved
+    assert scored.resume_success is success
+
+
+@pytest.mark.parametrize(
+    ("start_line", "end_line", "attempted", "preserved", "success"),
+    [
+        (5, 20, False, False, False),
+        (20, 103, True, True, True),
+    ],
+)
+def test_resume_line_range_must_extend_beyond_visible_lines(start_line, end_line, attempted, preserved, success):
+    """行号续读必须延伸到未读内容，允许少量前重叠但不能只读已展示区间。"""
+    content = "\n".join(f"line-{index}" for index in range(22)) + "\n"
+    record = _resume_record(
+        [
+            _heading_outline([(_RESUME_HEADING, 3, 103)]),
+            _read_call("r1", {"ref": _RESUME_REF, "heading": _RESUME_HEADING, "offset": 0}),
+            _read_call("r2", {"ref": _RESUME_REF, "startLine": start_line, "endLine": end_line}),
+        ],
+        [_visible_truncation("r1", 1200, content)],
+    )
+
+    scored = _score_resume(record)
+
+    assert scored.resume_attempted is attempted
+    assert scored.resume_range_preserved is preserved
+    assert scored.resume_success is success
+
+
+@pytest.mark.parametrize("end_line", [10, 30])
+def test_resume_accumulates_visible_lines_across_truncated_heading_chain(end_line):
+    """连续标题裁剪时按可见正文累计完整行数，落后的行号范围不能判成功。"""
+    content = "\n".join(f"line-{index}" for index in range(22)) + "\n"
+    record = _resume_record(
+        [
+            _read_call("r1", {"ref": _RESUME_REF, "heading": _RESUME_HEADING, "offset": 0}),
+            _read_call("r2", {"ref": _RESUME_REF, "heading": _RESUME_HEADING, "offset": 1200}),
+            _read_call("r3", {"ref": _RESUME_REF, "startLine": 2, "endLine": end_line}),
+        ],
+        [
+            _visible_truncation("r1", 1200, content),
+            _visible_truncation("r2", 2400, content),
+        ],
+    )
+
+    scored = _score_resume(record)
+
+    assert scored.resume_range_preserved is False
+    assert scored.resume_success is False
+
+
+@pytest.mark.parametrize("initial_lines", [False, True])
+def test_resume_rejects_line_ranges_outside_expected_heading_span(initial_lines):
+    """目录跨度存在时，标题转行号与首次行号读取都不得越出期望章节。"""
+    first_args = {"ref": _RESUME_REF, "offset": 0}
+    follow_args = {"ref": _RESUME_REF, "offset": 0}
+    if initial_lines:
+        first_args.update({"startLine": 104, "endLine": 105})
+        follow_args.update({"startLine": 104, "endLine": 105, "offset": 50})
+    else:
+        first_args["heading"] = _RESUME_HEADING
+        follow_args.update({"startLine": 104, "endLine": 105})
+    record = _resume_record(
+        [
+            _heading_outline([(_RESUME_HEADING, 3, 103), ("第二章 运维规范", 104, 105)]),
+            _read_call("r1", first_args),
+            _read_call("r2", follow_args),
+        ],
+        [_visible_truncation("r1", 50)],
+    )
+
+    scored = _score_resume(record)
+
+    assert scored.resume_range_preserved is False
+    assert scored.resume_success is False
+
+
+def test_resume_rejects_wrong_heading_before_line_substitution():
+    """首次标题与期望标题不一致时，不能通过转行号跳过标题归属校验。"""
+    record = _resume_record(
+        [
+            _read_call("r1", {"ref": _RESUME_REF, "heading": "第二章 运维规范", "offset": 0}),
+            _read_call("r2", {"ref": _RESUME_REF, "startLine": 105, "endLine": 105}),
+        ],
+        [_visible_truncation("r1", 1200)],
+    )
+
+    scored = _score_resume(record)
+
+    assert scored.resume_range_preserved is False
+    assert scored.resume_success is False
+
+
+@pytest.mark.parametrize(
+    "invalid_args",
+    [
+        {"startLine": 30, "endLine": 10},
+        {"startLine": True, "endLine": 30},
+        {"startLine": 0, "endLine": 30},
+        {"endLine": 30},
+        {"heading": _RESUME_HEADING, "startLine": 10, "endLine": 30},
+    ],
+)
+def test_resume_rejects_invalid_initial_line_range_with_offset_progress(invalid_args):
+    """首次行号范围非法时，后续同范围偏移递增不能绕过工具参数契约。"""
+    record = _resume_record(
+        [
+            _read_call("r1", {"ref": _RESUME_REF, "offset": 0, **invalid_args}),
+            _read_call("r2", {"ref": _RESUME_REF, "offset": 1200, **invalid_args}),
+        ],
+        [_visible_truncation("r1", 1200)],
+    )
+
+    scored = _score_resume(record, {"ref": "a_long_spec"})
+
+    assert scored.resume_attempted is False
+    assert scored.resume_range_preserved is False
+    assert scored.resume_success is False
+
+
+def test_resume_rejects_invalid_initial_range_even_when_expected_range_matches():
+    """期望范围与非法首次范围相同时，仍须遵守行号顺序与互斥契约。"""
+    invalid_args = {"startLine": 30, "endLine": 10}
+    record = _resume_record(
+        [
+            _read_call("r1", {"ref": _RESUME_REF, "offset": 0, **invalid_args}),
+            _read_call("r2", {"ref": _RESUME_REF, "offset": 1200, **invalid_args}),
+        ],
+        [_visible_truncation("r1", 1200)],
+    )
+
+    scored = _score_resume(record, {"ref": "a_long_spec", **invalid_args})
+
+    assert scored.resume_attempted is False
+    assert scored.resume_range_preserved is False
+    assert scored.resume_success is False
+
+
+@pytest.mark.parametrize(
+    "follow_args",
+    [
+        {"ref": _RESUME_REF, "heading": _RESUME_HEADING, "startLine": 10, "endLine": 30},
+        {"ref": _RESUME_REF, "endLine": 30},
+        {"ref": _RESUME_REF, "startLine": 30, "endLine": 10},
+        {"ref": _RESUME_REF, "startLine": True, "endLine": 30},
+    ],
+)
+def test_resume_rejects_invalid_or_mutually_exclusive_line_arguments(follow_args):
+    """标题与行号互斥、缺起始行、倒置范围和布尔行号都不属于合法续读。"""
+    record = _resume_record(
+        [
+            _read_call("r1", {"ref": _RESUME_REF, "heading": _RESUME_HEADING, "offset": 0}),
+            _read_call("r2", follow_args),
+        ],
+        [_visible_truncation("r1", 1200)],
+    )
+
+    scored = _score_resume(record)
+
+    assert scored.resume_attempted is False
+    assert scored.resume_range_preserved is False
+    assert scored.resume_success is False
+
+
+def test_resume_line_coverage_uses_visible_content_not_raw_content():
+    """展示裁剪时已读行数只取可见正文，不能使用未裁剪原文虚增覆盖要求。"""
+    record = _resume_record(
+        [
+            _read_call("r1", {"ref": _RESUME_REF, "heading": _RESUME_HEADING, "offset": 0}),
+            _read_call("r2", {"ref": _RESUME_REF, "startLine": 8, "endLine": 20}),
+        ],
+        [_visible_truncation("r1", 1200, "one\ntwo\nthree\nfour\nfive\n")],
+    )
+    record.tool_calls[0]["result"] = json.dumps(
+        {"ref": _RESUME_REF, "truncated": False, "nextOffset": None, "content": "\n".join(["line"] * 50)}
+    )
+
+    scored = _score_resume(record)
+
+    assert scored.resume_attempted is True
+    assert scored.resume_range_preserved is True
+    assert scored.resume_success is True
+
+
+def test_resume_ignores_failed_truncated_read():
+    """失败调用的残留裁剪载荷不能触发续读，也不能参与范围与偏移判定。"""
+    record = _resume_record(
+        [
+            _read_call("r1", {"ref": _RESUME_REF, "heading": _RESUME_HEADING, "offset": 0}, status="FAILED"),
+            _read_call("r2", {"ref": _RESUME_REF, "heading": _RESUME_HEADING, "offset": 1200}),
+        ],
+        [_visible_truncation("r1", 1200)],
+    )
+
+    scored = _score_resume(record)
+
+    assert scored.resume_triggered is True
+    assert scored.resume_attempted is False
+    assert scored.resume_range_preserved is False
+    assert scored.resume_success is False
 
 
 def test_score_case_detects_permission_leaks_without_prefix_false_positives_and_tracks_verify_stats():
