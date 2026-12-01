@@ -1114,6 +1114,28 @@ Playwright（按用例列出两个项目的结果；只在其中一个项目运�
 
 **未做**：真实模型重放与真实栈 E2E 未重跑；本批只改变离线评测评分判定。逐文件清单见 [changelist](../changelist/2026-12-01-resume-scorer-repair.md)。
 
+#### 续读评分器首轮复核修复记录（2026-12-01）
+
+**范围与拍板**：针对 `381cf279` 独立复核确认的 4 项问题（`agent-review/resume-scorer-repair/refuter.md`），用户确认修复全部 4 项 `[CONFIRMED]` 问题并同步对齐离线客户端 `OfflineKnowledgeClient.content`；`[Pre-existing]` 的 `LLMJudgeScorer` 提示词注入项与既有未跟踪 `agent-review/` 保持不动且不纳入提交。
+
+**实现**
+
+1. `_select_resume_followup` 改为二阶段筛选：优先匹配同切片或合法推进/同起点覆盖未读行的标题转行号续读，仅在无有效候选时回落匹配丢弃范围的偏移调用，消除已读区间带偏移调用或中途跨章调用对后续有效续读的抢占。
+2. `_parse_non_negative_int` / `_canonical_args` / `_normalize_read_args` 支持与 `KbReadArgs` 运行时一致的非负/正整数字符串归一化，并在参数缺省偏移时回落读取成功结果的 `locator.offset`，同时继续拒绝布尔、浮点、负数与非法字符串。
+3. `_outline_page_range` / `_extract_heading_spans` 基于 `kb_outline` 分页计算从第 1 页起连续已观测前缀，按 `(ref, title)` 取最小 `start_line` 绑定文档首个同名标题，跳页结果不再错绑。
+4. `_extract_line_range` 与 `_line_range_within_span` 强制要求闭区间 `(start_line, end_line)`；`OfflineKnowledgeClient.content` 同步对齐 `KnowledgeContentServiceImpl.java:108`，对缺端、混用 `heading`、非法类型、倒置或越界范围抛出 `A0160`（`"正文读取范围不合法"`）。
+
+**验证**
+
+| 检查 | 实际结果 |
+|---|---|
+| TDD 红灯 | 新增与收紧回归用例在旧实现上 **26 failed / 108 passed**，复现全部 4 项已确认问题与离线客户端缺端放行 |
+| 评分器与离线运行器单测 | 宿主机 Python 3.12.14，`test_evals_scorer.py` **119 passed**，`test_evals_agent_runner.py` **27 passed**，`test_knowledge_tools.py` **44 passed** |
+| 受影响评测模块（排除 OCR） | `test_evals_scorer.py`、`test_evals_agent_runner.py`、`test_evals_corpus_v2.py`、`test_evals_scripted_provider.py` 排除语料真实 OCR 用例后 **166 passed / 1 deselected** |
+| 静态检查 | `ruff check --select F,E9 --isolated` 对 `scorer.py`、`test_evals_scorer.py`、`test_evals_agent_runner.py` 全部通过；`run_agent_eval.py:60` 报告既有未动行的 `F401 utf16_length` 未顺手修改；`git diff --check` 通过 |
+
+**未做**：真实模型重放、真实栈 E2E 与语料真实 OCR 用例未重跑。逐文件清单见 [changelist](../changelist/2026-12-01-resume-scorer-review-fixes.md)。
+
 ### 真实模型首个问题：清单类回答被改写成「未找到」（2026-11-17 修复）
 
 **现象**：2026-11-16 在 `/ai/chat` 以默认范围问「我有哪些知识库」，回答是「未找到相关内容。已查询范围：默认范围」。

@@ -1,7 +1,7 @@
 # 续读评分器范围校验与推进判定修复方案
 
-> 文档版本：v1.1 | 创建：2026-12-01 | 实施：2026-12-01
-> 状态：**已实施（评分器与回归测试完成；语料 OCR 用例受宿主机环境限制未通过）**
+> 文档版本：v1.2 | 创建：2026-12-01 | 实施：2026-12-01 | 复核修复：2026-12-01
+> 状态：**已实施并完成首轮复核修复（4 项已确认问题与离线客户端行范围契约已修复；语料 OCR 用例受宿主机环境限制未纳入通过口径）**
 > 触发审查依据：[refuter.md](../../../agent-review/m16-8-b-v1/refuter.md#L36)（[已确认 Important #8](../../../agent-review/m16-8-b-v1/refuter.md#L60)）、[reviewer.md](../../../agent-review/m16-8-b-v1/reviewer.md#L31)
 > 基线契约：[KB_TOOL_CONTENT_INLINE_REPAIR_PLAN.md](../fix/KB_TOOL_CONTENT_INLINE_REPAIR_PLAN.md)、[AI_MILESTONES.md](../AI_MILESTONES.md#L928)（M16.8 B `agent-long-read-resume` 与修复记录 L1051）、[`kb_read.py`](../../../ai-service/tools/knowledge/kb_read.py)、[`KnowledgeContentServiceImpl.java`](../../../services/note/src/main/java/com/anynote/note/service/impl/KnowledgeContentServiceImpl.java)
 > 范围：`ai-service/evals/scorer.py` 与 `ai-service/tests/test_evals_scorer.py`（及验收后对应文档同步）；**不改 Java 代码、OpenAPI、Agent 运行时/提示词、工具契约、评测数据集或线上配置**。
@@ -586,3 +586,16 @@ git diff --check
    - 真实模型在文本裁剪于行中间时，为保真往往会多往前包 1–5 行（例如截断在第 25 行中间，模型传 `startLine=22, endLine=103`）；一刀切禁止重叠会把最稳健的真实模型行为误判为失败。
 3. **让评分器直接读取 `corpus_v2.json` 或查询数据库获取文档全文与标题行号**：
    - 破坏 `score_case` / `_evaluate_resume` 只依赖 `(case, record)` 的纯函数边界，且对真实栈动态文档或在线自定义数据集不可用；复用 `record` 中已有的 `kb_outline` 与 `kb_read` 载荷即可覆盖真实场景且零外部依赖。
+
+---
+
+## 10. 首轮复核修复记录（2026-12-01）
+
+针对提交 `381cf279` 的独立复核结论（[refuter.md](../../../agent-review/resume-scorer-repair/refuter.md)），按用户确认范围修复全部 4 项 `[CONFIRMED]` 问题并同步对齐离线评测客户端；`[Pre-existing]` 的 `LLMJudgeScorer` 提示词注入项未触及，保持原样：
+
+1. **防无进展行号调用与跨章节调用抢占 `followup`**（`_select_resume_followup`）：改为二阶段候选筛选——优先匹配同一切片（同 `subtype` 与 `RANGE_FIELDS` 且 `offset > first_offset`）或合法推进的标题转行号调用（`_line_resume_advanced`，或同起点且覆盖未读行的 `_is_same_start_line_slice` 且 `offset > first_offset`）；仅当后续完全不存在上述有效候选时，才回落匹配非“标题转行号无进展调用”的 `offset > first_offset` 调用以保留 `dropped_range` 语义。
+2. **与 `KbReadArgs` 运行时一致的数字字符串归一化**（`_parse_non_negative_int`、`_parse_positive_int`、`_canonical_args`、`_normalize_read_args`）：`offset` 及数值范围字段（`start_line`/`end_line`/`start_page`/`end_page`/`start_time_ms`/`end_time_ms`）统一接受纯非负/正整数字符串（如 `"1200"`、`"85"`，允许首尾空白与 `+`），并在参数省略 `offset` 时回落读取成功结果的 `locator.offset`；仍严格拒绝布尔值、浮点数、负数与非纯数字字符串。
+3. **目录分页连续首页前缀与最小起始行绑定**（`_outline_page_range`、`_extract_heading_spans`）：结合 `kb_outline` 的 `pageNum`/`pageSize`（缺省按第 1 页兼容旧夹具）合并从下标 `0` 起的连续已观测前缀区间；仅对前缀内节点按 `(ref, title)` 取最小 `start_line`（对齐 `KnowledgeMarkdownUtil.headingSection`），跳过前页的后页节点不再错绑。
+4. **强制闭区间行号范围并同步离线客户端契约**（`_extract_line_range`、`_line_range_within_span`、`OfflineKnowledgeClient.content`）：评分器不再放行 `end_line is None`；离线替身 `OfflineKnowledgeClient.content` 对齐 `KnowledgeContentServiceImpl.java:107-116`，缺少 `startLine`/`endLine` 任一端、与 `heading` 混用、非正整数、倒置或越界时抛出 `InternalServiceError("anynote-note", "正文读取范围不合法", "A0160")`。
+
+> 验证结果：TDD 阶段 26 条新增/收紧断言先复现失败（26 failed / 108 passed）；修复后宿主机 Python 3.12.14 运行 `test_evals_scorer.py`（119 passed）、`test_evals_agent_runner.py`（27 passed）、`test_knowledge_tools.py`（44 passed），四个受影响评测模块排除语料真实 OCR 用例后 **166 passed / 1 deselected**；`ruff check --select F,E9 --isolated` 对 `scorer.py`、`test_evals_scorer.py`、`test_evals_agent_runner.py` 通过（`run_agent_eval.py:60` 存在既有的未改动 `F401 utf16_length` 未使用导入，按范围未顺手改）；`git diff --check` 通过。逐文件清单见 [`2026-12-01-resume-scorer-review-fixes.md`](../../changelist/2026-12-01-resume-scorer-review-fixes.md)。

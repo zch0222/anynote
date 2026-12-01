@@ -33,6 +33,18 @@ _RANGE_ALIAS_MAP = {
     "startTimeMs": "start_time_ms",
     "endTimeMs": "end_time_ms",
 }
+_NUMERIC_ARG_FIELDS = frozenset(
+    {
+        "offset",
+        "start_line",
+        "end_line",
+        "start_page",
+        "end_page",
+        "start_time_ms",
+        "end_time_ms",
+    }
+)
+_DEFAULT_OUTLINE_PAGE_SIZE = 50
 _FENCED_CODE_RE = re.compile(r"```.*?```", re.DOTALL)
 _WRONG_CITATION_FORMAT_RE = re.compile(r"\[E\d+\]")
 _SENTENCE_SPLIT_RE = re.compile(r"[。！？!?]+|\n+")
@@ -164,14 +176,19 @@ def _normalize_text(text: str) -> str:
 
 
 def _canonical_args(arguments: dict[str, Any] | None) -> dict[str, Any]:
-    """将工具参数中的驼峰范围键归整为蛇形键。
+    """将工具参数中的驼峰范围键归整为蛇形键，并将数值参数的纯数字字符串规整为整数。
 
     :param arguments: 工具调用参数字典
     :return: 归整后的参数字典
     """
     normalized: dict[str, Any] = {}
     for key, value in (arguments or {}).items():
-        normalized[_RANGE_ALIAS_MAP.get(key, key)] = value
+        canonical_key = _RANGE_ALIAS_MAP.get(key, key)
+        if canonical_key in _NUMERIC_ARG_FIELDS and isinstance(value, str):
+            parsed = _parse_non_negative_int(value)
+            if parsed is not None:
+                value = parsed
+        normalized[canonical_key] = value
     return normalized
 
 
@@ -370,13 +387,44 @@ def _parse_json_object(raw: Any) -> dict[str, Any]:
     return {}
 
 
+def _parse_non_negative_int(value: Any) -> int | None:
+    """将整数或非负整数字符串解析为非负整数。
+
+    :param value: 待解析的值
+    :return: 非负整数，非法值返回 None
+    @author 称霸幼儿园
+    """
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value >= 0 else None
+    if isinstance(value, str):
+        stripped = value.strip()
+        if stripped.startswith("+"):
+            stripped = stripped[1:]
+        if stripped and stripped.isascii() and stripped.isdigit():
+            return int(stripped)
+    return None
+
+
+def _parse_positive_int(value: Any) -> int | None:
+    """将整数或正整数字符串解析为大于等于 1 的整数。
+
+    :param value: 待解析的值
+    :return: 正整数，非法值返回 None
+    @author 称霸幼儿园
+    """
+    parsed = _parse_non_negative_int(value)
+    return parsed if parsed is not None and parsed >= 1 else None
+
+
 def _is_positive_int(value: Any) -> bool:
-    """判断值是否为大于等于 1 的整数。
+    """判断值是否为大于等于 1 的整数或纯正整数字符串。
 
     :param value: 待判断的值
-    :return: 是否为正整数且不是布尔值
+    :return: 是否为合法正整数
     """
-    return isinstance(value, int) and not isinstance(value, bool) and value >= 1
+    return _parse_positive_int(value) is not None
 
 
 def _non_negative_int(value: Any) -> int:
@@ -385,28 +433,49 @@ def _non_negative_int(value: Any) -> int:
     :param value: 原始偏移量
     :return: 合法非负整数，缺失或非法时返回 0
     """
-    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
-        return value
-    return 0
+    parsed = _parse_non_negative_int(value)
+    return parsed if parsed is not None else 0
 
 
-def _extract_line_range(args: dict[str, Any]) -> tuple[int, int | None] | None:
-    """提取并校验行号范围。
+def _normalize_read_args(
+    arguments: dict[str, Any] | None,
+    raw_payload: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """归整 kb_read 参数，并在未提供偏移时回落读取成功结果的 locator.offset。
+
+    :param arguments: 原始工具调用参数
+    :param raw_payload: 成功调用的原始结果载荷
+    :return: 归整后的读取参数字典
+    @author 称霸幼儿园
+    """
+    args = _canonical_args(arguments)
+    if raw_payload is None:
+        return args
+    locator = raw_payload.get("locator")
+    if not isinstance(locator, dict):
+        return args
+    if args.get("offset") is None:
+        loc_offset = _parse_non_negative_int(locator.get("offset"))
+        if loc_offset is not None:
+            args["offset"] = loc_offset
+    return args
+
+
+def _extract_line_range(args: dict[str, Any]) -> tuple[int, int] | None:
+    """提取并校验闭区间行号范围。
 
     :param args: 归整后的工具参数
-    :return: 合法的（起始行, 结束行），范围非法时返回 None
+    :return: 合法的（起始行, 结束行），缺少任一端或范围非法时返回 None
     """
-    start_line = args.get("start_line")
-    end_line = args.get("end_line")
-    if not _is_positive_int(start_line):
-        return None
-    if end_line is not None and (not _is_positive_int(end_line) or end_line < start_line):
+    start_line = _parse_positive_int(args.get("start_line"))
+    end_line = _parse_positive_int(args.get("end_line"))
+    if start_line is None or end_line is None or end_line < start_line:
         return None
     return start_line, end_line
 
 
-def _line_range_within_span(line_range: tuple[int, int | None], span: tuple[int, int]) -> bool:
-    """判断行号范围是否完全位于标题跨度内。
+def _line_range_within_span(line_range: tuple[int, int], span: tuple[int, int]) -> bool:
+    """判断闭区间行号范围是否完全位于标题跨度内。
 
     :param line_range: 待判断的行号范围
     :param span: 标题的起止行
@@ -414,40 +483,140 @@ def _line_range_within_span(line_range: tuple[int, int | None], span: tuple[int,
     """
     start_line, end_line = line_range
     h_start, h_end = span
-    return h_start <= start_line <= h_end and (end_line is None or end_line <= h_end)
+    return h_start <= start_line <= end_line <= h_end
+
+
+def _outline_page_range(
+    payload: dict[str, Any],
+    call_args: dict[str, Any],
+    node_count: int,
+) -> tuple[int, int] | None:
+    """计算单次目录调用节点在文档标题列表中的下标区间 [start, end)。
+
+    :param payload: 目录调用结果对象
+    :param call_args: 归整后的目录调用参数
+    :param node_count: 本页返回的节点数量
+    :return: （起始下标, 结束下标），分页参数非法时返回 None
+    @author 称霸幼儿园
+    """
+    raw_page_num = next(
+        (
+            value
+            for value in (
+                payload.get("pageNum"),
+                payload.get("page_num"),
+                call_args.get("pageNum"),
+                call_args.get("page_num"),
+            )
+            if value is not None
+        ),
+        None,
+    )
+    if raw_page_num is None:
+        page_num = 1
+    else:
+        parsed_page_num = _parse_positive_int(raw_page_num)
+        if parsed_page_num is None:
+            return None
+        page_num = parsed_page_num
+
+    if page_num == 1:
+        return 0, node_count
+
+    raw_page_size = next(
+        (
+            value
+            for value in (
+                payload.get("pageSize"),
+                payload.get("page_size"),
+                call_args.get("pageSize"),
+                call_args.get("page_size"),
+            )
+            if value is not None
+        ),
+        None,
+    )
+    if raw_page_size is None:
+        page_size = _DEFAULT_OUTLINE_PAGE_SIZE
+    else:
+        parsed_page_size = _parse_positive_int(raw_page_size)
+        if parsed_page_size is None:
+            return None
+        page_size = parsed_page_size
+
+    start_index = (page_num - 1) * page_size
+    return start_index, start_index + node_count
 
 
 def _extract_heading_spans(tool_calls: list[dict[str, Any]]) -> dict[tuple[str, str], tuple[int, int]]:
-    """从成功目录调用中提取标题行跨度。
+    """从成功目录调用的连续首页前缀中提取首个同名标题的行跨度。
 
     :param tool_calls: 本次运行的工具调用
-    :return: （引用, 标题）到起止行的映射，同名标题保留首次出现
+    :return: （引用, 标题）到文档首个起止行的映射
     """
-    spans: dict[tuple[str, str], tuple[int, int]] = {}
+    intervals_by_ref: dict[str, list[tuple[int, int]]] = {}
+    candidates_by_key: dict[tuple[str, str], list[tuple[int, int, int]]] = {}
     for call in tool_calls:
         if call.get("name") != "kb_outline":
             continue
         if str(call.get("status") or "SUCCESS") != "SUCCESS":
             continue
         payload = _parse_json_object(call.get("result"))
-        default_ref = str(payload.get("ref") or _canonical_args(call.get("arguments")).get("ref") or "")
+        call_args = _canonical_args(call.get("arguments"))
+        default_ref = str(payload.get("ref") or call_args.get("ref") or "")
         nodes = payload.get("nodes")
         if not isinstance(nodes, list):
             continue
-        for node in nodes:
+        page_range = _outline_page_range(payload, call_args, len(nodes))
+        if page_range is None:
+            continue
+        start_index, end_index = page_range
+        refs_in_call: set[str] = set()
+        if default_ref:
+            refs_in_call.add(default_ref)
+        for offset_in_page, node in enumerate(nodes):
             if not isinstance(node, dict):
                 continue
             if node.get("entityType") not in (None, "heading"):
                 continue
             ref = str(node.get("ref") or default_ref)
+            if ref:
+                refs_in_call.add(ref)
             title = node.get("title")
             locator = node.get("locator")
             if not ref or not isinstance(title, str) or not title or not isinstance(locator, dict):
                 continue
-            start_line = locator.get("startLine") if "startLine" in locator else locator.get("start_line")
-            end_line = locator.get("endLine") if "endLine" in locator else locator.get("end_line")
-            if _is_positive_int(start_line) and _is_positive_int(end_line) and end_line >= start_line:
-                spans.setdefault((ref, title), (start_line, end_line))
+            raw_start = locator.get("startLine") if "startLine" in locator else locator.get("start_line")
+            raw_end = locator.get("endLine") if "endLine" in locator else locator.get("end_line")
+            start_line = _parse_positive_int(raw_start)
+            end_line = _parse_positive_int(raw_end)
+            if start_line is not None and end_line is not None and end_line >= start_line:
+                candidates_by_key.setdefault((ref, title), []).append(
+                    (start_index + offset_in_page, start_line, end_line)
+                )
+        for ref in refs_in_call:
+            intervals_by_ref.setdefault(ref, []).append((start_index, end_index))
+
+    prefix_end_by_ref: dict[str, int] = {}
+    for ref, intervals in intervals_by_ref.items():
+        prefix_end = 0
+        for interval_start, interval_end in sorted(intervals):
+            if interval_start > prefix_end:
+                break
+            if interval_end > prefix_end:
+                prefix_end = interval_end
+        prefix_end_by_ref[ref] = prefix_end
+
+    spans: dict[tuple[str, str], tuple[int, int]] = {}
+    for (ref, title), candidates in candidates_by_key.items():
+        prefix_end = prefix_end_by_ref.get(ref, 0)
+        covered = [
+            (start_line, end_line)
+            for node_index, start_line, end_line in candidates
+            if node_index < prefix_end
+        ]
+        if covered:
+            spans[(ref, title)] = min(covered, key=lambda span: (span[0], span[1]))
     return spans
 
 
@@ -502,11 +671,103 @@ def _line_resume_advanced(
     base_start = heading_span[0] if heading_span is not None else 1
     if start_line <= base_start:
         return False
-    if complete_lines_read > 0 and end_line is not None:
-        min_unread_line = base_start + complete_lines_read
-        if end_line < min_unread_line:
-            return False
+    if complete_lines_read > 0 and end_line < base_start + complete_lines_read:
+        return False
     return True
+
+
+def _is_same_slice(first_args: dict[str, Any], follow_args: dict[str, Any]) -> bool:
+    """判断两次读取是否具有相同的子类型与范围参数。
+
+    :param first_args: 发生裁剪时的读取参数
+    :param follow_args: 后续读取参数
+    :return: 子类型与全部范围字段是否完全一致
+    @author 称霸幼儿园
+    """
+    return follow_args.get("subtype") == first_args.get("subtype") and all(
+        follow_args.get(field) == first_args.get(field) for field in RANGE_FIELDS
+    )
+
+
+def _is_same_start_line_slice(
+    first_args: dict[str, Any],
+    follow_args: dict[str, Any],
+    heading_span: tuple[int, int] | None,
+    complete_lines_read: int,
+) -> bool:
+    """判断标题转行号调用是否为与原标题同起点且覆盖未读行的等价切片。
+
+    :param first_args: 发生裁剪时的读取参数
+    :param follow_args: 后续读取参数
+    :param heading_span: 可选标题行跨度
+    :param complete_lines_read: 已展示的完整行数
+    :return: 是否满足同起点等价切片与未读行覆盖要求
+    @author 称霸幼儿园
+    """
+    if not _is_heading_to_line_range(first_args, follow_args, heading_span):
+        return False
+    line_range = _extract_line_range(follow_args)
+    if line_range is None:
+        return False
+    base_start = heading_span[0] if heading_span is not None else 1
+    if line_range[0] != base_start:
+        return False
+    if complete_lines_read > 0 and line_range[1] < base_start + complete_lines_read:
+        return False
+    return True
+
+
+def _select_resume_followup(
+    read_calls: list[
+        tuple[int, dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any] | None]
+    ],
+    trunc_idx: int,
+    first_args: dict[str, Any],
+    first_heading_span: tuple[int, int] | None,
+    complete_lines_read: int,
+) -> tuple[dict[str, Any], dict[str, Any]] | None:
+    """为截断的读取调用选择对应的后续续读候选。
+
+    :param read_calls: 本次运行全部归整后的 kb_read 调用列表
+    :param trunc_idx: 发生截断的调用序号
+    :param first_args: 发生截断时的读取参数
+    :param first_heading_span: 可选的首次标题目录行跨度
+    :param complete_lines_read: 截至本次裁剪点已展示的完整行数
+    :return: 命中的（后续调用, 归整参数），无匹配候选时返回 None
+    @author 称霸幼儿园
+    """
+    first_offset = _non_negative_int(first_args.get("offset"))
+    later_same_ref = [
+        (call, args)
+        for later_idx, call, args, _raw, _visible in read_calls
+        if later_idx > trunc_idx
+        and str(call.get("status") or "SUCCESS") == "SUCCESS"
+        and args.get("ref") == first_args.get("ref")
+    ]
+
+    for call, args in later_same_ref:
+        follow_offset = _non_negative_int(args.get("offset"))
+        if _is_same_slice(first_args, args) and follow_offset > first_offset:
+            return call, args
+        if _is_heading_to_line_range(first_args, args, first_heading_span) and (
+            _line_resume_advanced(args, first_heading_span, complete_lines_read)
+            or (
+                _is_same_start_line_slice(first_args, args, first_heading_span, complete_lines_read)
+                and follow_offset > first_offset
+            )
+        ):
+            return call, args
+
+    first_heading = first_args.get("heading")
+    has_first_heading = isinstance(first_heading, str) and bool(first_heading.strip())
+    for call, args in later_same_ref:
+        if _non_negative_int(args.get("offset")) <= first_offset:
+            continue
+        has_line_args = args.get("start_line") is not None or args.get("end_line") is not None
+        if has_first_heading and has_line_args:
+            continue
+        return call, args
+    return None
 
 
 def _evaluate_resume(
@@ -535,8 +796,11 @@ def _evaluate_resume(
     for index, call in enumerate(record.tool_calls):
         if call.get("name") != "kb_read":
             continue
-        args = _canonical_args(call.get("arguments"))
         raw_payload = _parse_json_object(call.get("result"))
+        args = _normalize_read_args(
+            call.get("arguments"),
+            raw_payload if str(call.get("status") or "SUCCESS") == "SUCCESS" else None,
+        )
         visible_payload = payload_by_call_id.get(str(call.get("callId") or ""))
         read_calls.append((index, call, args, raw_payload, visible_payload))
 
@@ -619,22 +883,12 @@ def _evaluate_resume(
             all_preserved = False
             all_succeeded = False
             continue
-        followup = next(
-            (
-                (call, args)
-                for later_idx, call, args, _raw, _visible in read_calls
-                if later_idx > trunc_idx
-                and str(call.get("status") or "SUCCESS") == "SUCCESS"
-                and args.get("ref") == first_args.get("ref")
-                and (
-                    _non_negative_int(args.get("offset")) > first_offset
-                    or (
-                        _is_heading_to_line_range(first_args, args, first_heading_span)
-                        and _line_resume_advanced(args, first_heading_span, complete_lines_read)
-                    )
-                )
-            ),
-            None,
+        followup = _select_resume_followup(
+            read_calls,
+            trunc_idx,
+            first_args,
+            first_heading_span,
+            complete_lines_read,
         )
         if followup is None:
             all_preserved = False
@@ -673,19 +927,12 @@ def _evaluate_resume(
         preserved = same_subtype and same_range and expected_ok
 
         follow_offset = _non_negative_int(follow_args.get("offset"))
-        base_start = first_heading_span[0] if first_heading_span is not None else 1
         line_advanced = scoped_lines and _line_resume_advanced(
             follow_args, first_heading_span, complete_lines_read
         )
         same_start_offset_ok = (
-            scoped_lines
-            and follow_line_range is not None
-            and follow_line_range[0] == base_start
-            and (
-                complete_lines_read == 0
-                or follow_line_range[1] is None
-                or follow_line_range[1] >= base_start + complete_lines_read
-            )
+            _is_same_start_line_slice(first_args, follow_args, first_heading_span, complete_lines_read)
+            and follow_offset > first_offset
             and (expected_offset is None or follow_offset == expected_offset)
         )
         offset_ok = (

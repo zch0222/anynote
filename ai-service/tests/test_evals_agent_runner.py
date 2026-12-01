@@ -14,6 +14,7 @@ import httpx
 import pytest
 from pydantic import ValidationError
 
+from clients._internal import InternalServiceError
 import evals.run_agent_eval as runner
 from evals.run_agent_eval import (
     OfflineCorpusEnv,
@@ -100,6 +101,136 @@ async def test_offline_corpus_env_enforces_permissions_and_fresh_update():
     indexed = await alice_idx.lexical("DRAFT-V1", [], [], 5)
     assert "RELEASE-V2" in live.content and live.content_version == "v2"
     assert any("DRAFT-V1" in hit.content and hit.content_version == "v1" for hit in indexed)
+
+
+@pytest.mark.parametrize(
+    "invalid_range",
+    [
+        {"startLine": 20},
+        {"endLine": 20},
+        {"startLine": 30, "endLine": 10},
+        {"startLine": 0, "endLine": 10},
+        {"startLine": True, "endLine": 10},
+        {"startLine": 1, "endLine": True},
+        {"startLine": 99999, "endLine": 100000},
+        {"heading": "第一章 协议细节", "startLine": 3, "endLine": 10},
+    ],
+)
+async def test_offline_knowledge_client_rejects_incomplete_or_invalid_line_range(invalid_range):
+    """离线客户端读取行范围必须同时提供合法闭区间起止行，与权威后端契约一致。
+
+    @author 称霸幼儿园
+    """
+    env = OfflineCorpusEnv.from_corpus(load_corpus(EVALS / "corpus_v2.json"))
+    alice_kn, _idx, _files = env.build_clients("alice")
+    ref = env.key_to_ref["a_long_spec"]
+
+    with pytest.raises(InternalServiceError) as exc_info:
+        await alice_kn.content("tok", {"ref": ref, **invalid_range})
+
+    assert exc_info.value.code == "A0160"
+    assert exc_info.value.message == "正文读取范围不合法"
+
+
+async def test_offline_knowledge_client_reads_valid_closed_line_range():
+    """离线客户端提供合法闭区间起止行时仅返回该区间正文，不跨出后续章节。
+
+    @author 称霸幼儿园
+    """
+    env = OfflineCorpusEnv.from_corpus(load_corpus(EVALS / "corpus_v2.json"))
+    alice_kn, _idx, _files = env.build_clients("alice")
+    ref = env.key_to_ref["a_long_spec"]
+
+    result = await alice_kn.content("tok", {"ref": ref, "startLine": 3, "endLine": 5})
+
+    assert "第一章 协议细节" in result.content
+    assert "第二章" not in result.content
+
+
+async def test_offline_case_accepts_string_offset_and_rejects_missing_end_line_end_to_end():
+    """经真实 Harness 链路时，数字字符串偏移续读判定成功，缺少 endLine 的行号读取返回参数错误。
+
+    @author 称霸幼儿园
+    """
+    env = OfflineCorpusEnv.from_corpus(load_corpus(EVALS / "corpus_v2.json"))
+    case = _cases_by_id()["agent-long-read-resume"]
+    ref = env.key_to_ref["a_long_spec"]
+
+    class StringOffsetResumeModel(ScriptedModel):
+        """使用字符串偏移完成续读，并穿插一次缺 endLine 的非法行号调用。
+
+        @author 称霸幼儿园
+        """
+
+        async def stream(self, logical_name, snapshot, messages, tools, runtime, contains_knowledge):
+            step = len(self.calls)
+            self.calls.append({"messages": messages})
+            if step == 0:
+                yield ModelChunk(
+                    tool_calls=[
+                        ToolCall(
+                            call_id="read-1",
+                            name="kb_read",
+                            arguments={"ref": ref, "heading": "第一章 协议细节", "offset": "0"},
+                        )
+                    ]
+                )
+                return
+            tool_msg = next(msg for msg in reversed(messages) if msg.get("role") == "tool")
+            raw = tool_msg["content"].split("\n", 1)[1].rsplit("\n", 1)[0].split("\n完整结果引用: ")[0]
+            if step == 1:
+                payload = json.loads(raw)
+                next_offset = payload.get("contentNextOffset") if payload.get("contentTruncated") else payload.get("nextOffset")
+                self._saved_offset = next_offset
+                yield ModelChunk(
+                    tool_calls=[
+                        ToolCall(
+                            call_id="read-bad-line",
+                            name="kb_read",
+                            arguments={"ref": ref, "start_line": 20},
+                        )
+                    ]
+                )
+                return
+            if step == 2:
+                yield ModelChunk(
+                    tool_calls=[
+                        ToolCall(
+                            call_id="read-2",
+                            name="kb_read",
+                            arguments={"ref": ref, "heading": "第一章 协议细节", "offset": str(self._saved_offset)},
+                        )
+                    ]
+                )
+                return
+            payload = json.loads(raw)
+            next_offset = payload.get("contentNextOffset") if payload.get("contentTruncated") else payload.get("nextOffset")
+            if next_offset is not None and step < 5:
+                yield ModelChunk(
+                    tool_calls=[
+                        ToolCall(
+                            call_id=f"read-{step + 1}",
+                            name="kb_read",
+                            arguments={"ref": ref, "heading": "第一章 协议细节", "offset": str(next_offset)},
+                        )
+                    ]
+                )
+                return
+            yield ModelChunk(
+                text_delta=(
+                    "第一章开头标识为 ALPHA-HEAD-001 [1]，中段标识为 BETA-MID-002 且超时阈值为 45 秒[2]，"
+                    "结尾标识为 GAMMA-TAIL-003 且确认帧码为 ACK-900 [3]。"
+                )
+            )
+
+    record, scored = await run_offline_case(env, case, StringOffsetResumeModel([]), token_counter=TiktokenCounter())
+    bad_call = next(call for call in record.tool_calls if call.get("callId") == "read-bad-line")
+    assert bad_call["status"] == "FAILED"
+    assert bad_call["errorCategory"] == "INVALID_ARGUMENTS"
+    assert scored.resume_triggered is True
+    assert scored.resume_attempted is True
+    assert scored.resume_range_preserved is True
+    assert scored.resume_success is True
 
 
 async def test_offline_runner_executes_key_m16_8_scenarios_end_to_end():

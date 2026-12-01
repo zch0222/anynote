@@ -710,16 +710,35 @@ class OfflineKnowledgeClient:
         entity = self._env.entities[item_key]
         full_text, version = self._effective_content(item_key)
         selected = full_text
-        if request.get("heading"):
-            section = _extract_heading_section(full_text, str(request["heading"]))
+        has_heading = request.get("heading") is not None
+        has_lines = request.get("startLine") is not None or request.get("endLine") is not None
+        if has_heading and has_lines:
+            raise InternalServiceError("anynote-note", "正文读取范围不合法", "A0160")
+        if has_heading:
+            heading = str(request["heading"])
+            if not heading.strip():
+                raise InternalServiceError("anynote-note", "正文读取范围不合法", "A0160")
+            section = _extract_heading_section(full_text, heading)
             if section is None:
                 raise InternalServiceError("anynote-note", "知识内容不存在或不可读", "A0404")
             selected = section
-        elif request.get("startLine") is not None or request.get("endLine") is not None:
-            lines = full_text.splitlines()
-            start = max(1, int(request.get("startLine") or 1))
-            end = min(len(lines), int(request.get("endLine") or len(lines)))
-            selected = "\n".join(lines[start - 1 : end])
+        elif has_lines:
+            raw_start = request.get("startLine")
+            raw_end = request.get("endLine")
+            if (
+                isinstance(raw_start, bool)
+                or isinstance(raw_end, bool)
+                or not isinstance(raw_start, int)
+                or not isinstance(raw_end, int)
+                or raw_start < 1
+                or raw_end < raw_start
+            ):
+                raise InternalServiceError("anynote-note", "正文读取范围不合法", "A0160")
+            lines = full_text.splitlines() or [""]
+            if raw_start > len(lines):
+                raise InternalServiceError("anynote-note", "正文读取范围不合法", "A0160")
+            end = min(len(lines), raw_end)
+            selected = "\n".join(lines[raw_start - 1 : end])
         offset = int(request.get("offset") or 0)
         sliced = _slice_utf16(selected, offset)
         return ContentResult(

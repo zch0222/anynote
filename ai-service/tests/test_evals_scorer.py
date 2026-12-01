@@ -15,10 +15,15 @@ from evals.scorer import (
     _extract_heading_spans,
     _extract_line_range,
     _is_positive_int,
+    _is_same_slice,
+    _is_same_start_line_slice,
     _line_range_within_span,
     _line_resume_advanced,
     _non_negative_int,
+    _normalize_read_args,
+    _outline_page_range,
     _parse_json_object,
+    _select_resume_followup,
     score_case,
     summarize_agent_scores,
 )
@@ -401,47 +406,186 @@ def test_parse_json_object_accepts_only_objects(raw, expected):
 
 @pytest.mark.parametrize(
     ("value", "expected"),
-    [(1, True), (3, True), (0, False), (-1, False), (True, False), (False, False), (1.0, False), ("1", False), (None, False)],
+    [
+        (1, True),
+        (3, True),
+        ("1", True),
+        (" 42 ", True),
+        ("+7", True),
+        (0, False),
+        ("0", False),
+        (-1, False),
+        ("-1", False),
+        (True, False),
+        (False, False),
+        (1.0, False),
+        ("1.0", False),
+        ("1_000", False),
+        ("²", False),
+        ("", False),
+        ("abc", False),
+        (None, False),
+    ],
 )
-def test_is_positive_int_excludes_booleans_and_non_integers(value, expected):
-    """行号只接受大于等于一的整数，布尔值与浮点数不参与行号判定。"""
+def test_is_positive_int_accepts_positive_ints_and_digit_strings(value, expected):
+    """正整数校验接受正整数与纯正整数字符串，排除零、负数、布尔、浮点与非 ASCII 数字。
+
+    @author 称霸幼儿园
+    """
     assert _is_positive_int(value) is expected
 
 
 @pytest.mark.parametrize(
     ("value", "expected"),
-    [(0, 0), (3, 3), (-1, 0), (True, 0), (False, 0), (1.0, 0), ("1", 0), (None, 0)],
+    [
+        (0, 0),
+        (3, 3),
+        ("0", 0),
+        ("1", 1),
+        ("1200", 1200),
+        (" 1200 ", 1200),
+        ("+15", 15),
+        (-1, 0),
+        ("-1", 0),
+        (True, 0),
+        (False, 0),
+        (1.0, 0),
+        ("1.0", 0),
+        ("1_000", 0),
+        ("²", 0),
+        ("abc", 0),
+        ("", 0),
+        (None, 0),
+    ],
 )
-def test_non_negative_int_normalizes_invalid_offsets(value, expected):
-    """非法或布尔偏移量安全归零，避免影响续读候选筛选。"""
+def test_non_negative_int_normalizes_valid_strings_and_rejects_invalid_values(value, expected):
+    """偏移归一化保留非负整数与非负数字字符串，其余非法值安全归零。
+
+    @author 称霸幼儿园
+    """
     assert _non_negative_int(value) == expected
 
 
 @pytest.mark.parametrize(
     ("args", "expected"),
     [
-        ({"start_line": 1}, (1, None)),
         ({"start_line": 3, "end_line": 5}, (3, 5)),
+        ({"start_line": "3", "end_line": " 5 "}, (3, 5)),
+        ({"start_line": 1}, None),
         ({}, None),
         ({"end_line": 5}, None),
         ({"start_line": True, "end_line": 5}, None),
-        ({"start_line": 0}, None),
+        ({"start_line": 1, "end_line": True}, None),
+        ({"start_line": 0, "end_line": 5}, None),
         ({"start_line": 5, "end_line": 3}, None),
-        ({"start_line": 1.0}, None),
+        ({"start_line": 1.0, "end_line": 5}, None),
+        ({"start_line": "1.0", "end_line": "5"}, None),
     ],
 )
-def test_extract_line_range_validates_order_and_types(args, expected):
-    """行号范围必须有合法起点，结束行不能早于起点且不能是布尔值。"""
+def test_extract_line_range_requires_valid_closed_range(args, expected):
+    """行号范围必须同时提供合法起止正整数且结束行不早于起始行。
+
+    @author 称霸幼儿园
+    """
     assert _extract_line_range(args) == expected
 
 
 @pytest.mark.parametrize(
     ("line_range", "expected"),
-    [((3, None), True), ((3, 103), True), ((20, 103), True), ((2, 3), False), ((3, 104), False), ((104, 105), False)],
+    [((3, 3), True), ((3, 103), True), ((20, 103), True), ((2, 3), False), ((3, 104), False), ((104, 105), False)],
 )
 def test_line_range_within_span_checks_both_boundaries(line_range, expected):
-    """标题跨度校验同时约束起止行，允许省略结束行但不允许越界。"""
+    """标题跨度校验同时约束闭区间起止行，不允许任意一端越界。
+
+    @author 称霸幼儿园
+    """
     assert _line_range_within_span(line_range, (3, 103)) is expected
+
+
+def test_normalize_read_args_coerces_numeric_strings_and_falls_back_to_locator():
+    """读取参数归整将数字字符串转为整数，缺少偏移时回落使用 locator.offset 且不覆盖非法值。
+
+    @author 称霸幼儿园
+    """
+    normalized = _normalize_read_args(
+        {"ref": _RESUME_REF, "startLine": "40", "endLine": " 80 ", "offset": "1200"},
+        {"locator": {"offset": 9999}},
+    )
+    assert normalized == {"ref": _RESUME_REF, "start_line": 40, "end_line": 80, "offset": 1200}
+
+    with_locator_fallback = _normalize_read_args(
+        {"ref": _RESUME_REF, "heading": _RESUME_HEADING},
+        {"locator": {"offset": 1200}},
+    )
+    assert with_locator_fallback["offset"] == 1200
+
+    invalid_kept = _normalize_read_args(
+        {"ref": _RESUME_REF, "heading": _RESUME_HEADING, "offset": True},
+        {"locator": {"offset": 1200}},
+    )
+    assert invalid_kept["offset"] is True
+
+
+@pytest.mark.parametrize(
+    ("payload", "call_args", "node_count", "expected"),
+    [
+        ({}, {}, 3, (0, 3)),
+        ({"pageNum": 1, "pageSize": 50}, {}, 10, (0, 10)),
+        ({"pageNum": 2, "pageSize": 20}, {}, 5, (20, 25)),
+        ({}, {"page_num": "2", "page_size": "10"}, 4, (10, 14)),
+        ({"pageNum": 2}, {}, 3, (50, 53)),
+        ({"pageNum": 0}, {}, 3, None),
+        ({"pageNum": True}, {}, 3, None),
+        ({"pageNum": 2, "pageSize": 0}, {}, 3, None),
+    ],
+)
+def test_outline_page_range_computes_document_index_bounds(payload, call_args, node_count, expected):
+    """目录分页区间按页码与页大小计算下标起止范围，非法分页参数返回 None。
+
+    @author 称霸幼儿园
+    """
+    assert _outline_page_range(payload, call_args, node_count) == expected
+
+
+def test_is_same_slice_and_same_start_line_slice_validate_equivalence():
+    """同切片与同起点等价切片校验正确区分原范围、同起点覆盖与短切片。
+
+    @author 称霸幼儿园
+    """
+    first = {"ref": _RESUME_REF, "heading": _RESUME_HEADING, "offset": 0}
+    assert _is_same_slice(first, {"ref": _RESUME_REF, "heading": _RESUME_HEADING, "offset": 1200}) is True
+    assert _is_same_slice(first, {"ref": _RESUME_REF, "subtype": "summary", "heading": _RESUME_HEADING}) is False
+    assert _is_same_slice(first, {"ref": _RESUME_REF, "heading": "第二章 运维规范"}) is False
+
+    assert _is_same_start_line_slice(first, {"ref": _RESUME_REF, "start_line": 3, "end_line": 103}, (3, 103), 22) is True
+    assert _is_same_start_line_slice(first, {"ref": _RESUME_REF, "start_line": 3, "end_line": 20}, (3, 103), 22) is False
+    assert _is_same_start_line_slice(first, {"ref": _RESUME_REF, "start_line": 5, "end_line": 103}, (3, 103), 22) is False
+
+
+def test_select_resume_followup_prefers_valid_slice_and_keeps_dropped_range_fallback():
+    """候选筛选优先命中同切片或合法推进续读，仅在无有效候选时回落匹配丢弃范围的偏移调用。
+
+    @author 称霸幼儿园
+    """
+    first_args = {"ref": _RESUME_REF, "heading": _RESUME_HEADING, "offset": 0}
+    r1 = _read_call("r1", first_args)
+    r2_read_region = _read_call("r2", {"ref": _RESUME_REF, "startLine": 5, "endLine": 20, "offset": 1})
+    r3_valid = _read_call("r3", {"ref": _RESUME_REF, "heading": _RESUME_HEADING, "offset": 1200})
+    read_calls = [
+        (0, r1, first_args, {}, None),
+        (1, r2_read_region, {"ref": _RESUME_REF, "start_line": 5, "end_line": 20, "offset": 1}, {}, None),
+        (2, r3_valid, {"ref": _RESUME_REF, "heading": _RESUME_HEADING, "offset": 1200}, {}, None),
+    ]
+    picked = _select_resume_followup(read_calls, 0, first_args, (3, 103), 22)
+    assert picked is not None and picked[0]["callId"] == "r3"
+
+    r2_dropped = _read_call("r2", {"ref": _RESUME_REF, "offset": 2000})
+    dropped_calls = [
+        (0, r1, first_args, {}, None),
+        (1, r2_dropped, {"ref": _RESUME_REF, "offset": 2000}, {}, None),
+    ]
+    fallback = _select_resume_followup(dropped_calls, 0, first_args, (3, 103), 22)
+    assert fallback is not None and fallback[0]["callId"] == "r2"
 
 
 @pytest.mark.parametrize(
@@ -795,6 +939,322 @@ def test_resume_ignores_failed_truncated_read():
     assert scored.resume_attempted is False
     assert scored.resume_range_preserved is False
     assert scored.resume_success is False
+
+
+def test_resume_skips_read_region_line_call_with_offset_before_valid_heading_resume():
+    """已读区间内带非零偏移的异起点行号调用不得抢占后续有效的原范围续读。
+
+    @author 称霸幼儿园
+    """
+    content = "\n".join(f"line-{index}" for index in range(22)) + "\n"
+    record = _resume_record(
+        [
+            _heading_outline([(_RESUME_HEADING, 3, 103)]),
+            _read_call("r1", {"ref": _RESUME_REF, "heading": _RESUME_HEADING, "offset": 0}),
+            _read_call("r2", {"ref": _RESUME_REF, "startLine": 5, "endLine": 20, "offset": 1}),
+            _read_call("r3", {"ref": _RESUME_REF, "heading": _RESUME_HEADING, "offset": 1200}),
+        ],
+        [_visible_truncation("r1", 1200, content)],
+    )
+
+    scored = _score_resume(record)
+
+    assert scored.resume_triggered is True
+    assert scored.resume_attempted is True
+    assert scored.resume_range_preserved is True
+    assert scored.resume_success is True
+
+
+def test_resume_skips_same_start_short_line_slice_with_offset_before_valid_heading_resume():
+    """同起点但未覆盖未读行的短行号切片不得抢占后续有效续读。
+
+    @author 称霸幼儿园
+    """
+    content = "\n".join(f"line-{index}" for index in range(22)) + "\n"
+    record = _resume_record(
+        [
+            _heading_outline([(_RESUME_HEADING, 3, 103)]),
+            _read_call("r1", {"ref": _RESUME_REF, "heading": _RESUME_HEADING, "offset": 0}),
+            _read_call("r2", {"ref": _RESUME_REF, "startLine": 3, "endLine": 20, "offset": 1}),
+            _read_call("r3", {"ref": _RESUME_REF, "heading": _RESUME_HEADING, "offset": 1200}),
+        ],
+        [_visible_truncation("r1", 1200, content)],
+    )
+
+    scored = _score_resume(record)
+
+    assert scored.resume_attempted is True
+    assert scored.resume_range_preserved is True
+    assert scored.resume_success is True
+
+
+def test_resume_skips_other_section_offset_read_before_valid_resume():
+    """中途穿插读取同文档其他章节带偏移调用时，不得抢占当前章节后续有效续读。
+
+    @author 称霸幼儿园
+    """
+    record = _resume_record(
+        [
+            _read_call("r1", {"ref": _RESUME_REF, "heading": _RESUME_HEADING, "offset": 0}),
+            _read_call("r2", {"ref": _RESUME_REF, "heading": "第二章 运维规范", "offset": 500}),
+            _read_call("r3", {"ref": _RESUME_REF, "heading": _RESUME_HEADING, "offset": 1200}),
+        ],
+        [_visible_truncation("r1", 1200)],
+    )
+
+    scored = _score_resume(record)
+
+    assert scored.resume_attempted is True
+    assert scored.resume_range_preserved is True
+    assert scored.resume_success is True
+
+
+def test_resume_rejects_read_region_line_call_with_offset_when_no_valid_followup():
+    """仅存在已读区间内带偏移的异起点行号调用时，不计为有效续读尝试。
+
+    @author 称霸幼儿园
+    """
+    content = "\n".join(f"line-{index}" for index in range(22)) + "\n"
+    record = _resume_record(
+        [
+            _heading_outline([(_RESUME_HEADING, 3, 103)]),
+            _read_call("r1", {"ref": _RESUME_REF, "heading": _RESUME_HEADING, "offset": 0}),
+            _read_call("r2", {"ref": _RESUME_REF, "startLine": 5, "endLine": 20, "offset": 1}),
+        ],
+        [_visible_truncation("r1", 1200, content)],
+    )
+
+    scored = _score_resume(record)
+
+    assert scored.resume_attempted is False
+    assert scored.resume_range_preserved is False
+    assert scored.resume_success is False
+
+
+def test_resume_accepts_numeric_string_offset_and_line_arguments():
+    """运行时接受的纯数字字符串偏移和行号参数应与整数等价识别。
+
+    @author 称霸幼儿园
+    """
+    string_offset_record = _resume_record(
+        [
+            _read_call("r1", {"ref": _RESUME_REF, "heading": _RESUME_HEADING, "offset": "0"}),
+            _read_call("r2", {"ref": _RESUME_REF, "heading": _RESUME_HEADING, "offset": "1200"}),
+        ],
+        [_visible_truncation("r1", 1200)],
+    )
+    scored_offset = _score_resume(string_offset_record)
+    assert scored_offset.resume_attempted is True
+    assert scored_offset.resume_range_preserved is True
+    assert scored_offset.resume_success is True
+
+    string_lines_record = _resume_record(
+        [
+            _read_call("r1", {"ref": _RESUME_REF, "startLine": "40", "endLine": "80", "offset": "0"}),
+            _read_call("r2", {"ref": _RESUME_REF, "startLine": "40", "endLine": "80", "offset": " 1200 "}),
+        ],
+        [_visible_truncation("r1", 1200)],
+    )
+    scored_lines = _score_resume(string_lines_record, {"ref": "a_long_spec", "startLine": 40, "endLine": 80})
+    assert scored_lines.resume_attempted is True
+    assert scored_lines.resume_range_preserved is True
+    assert scored_lines.resume_success is True
+
+    heading_to_string_lines = _resume_record(
+        [
+            _heading_outline([(_RESUME_HEADING, 3, 103)]),
+            _read_call("r1", {"ref": _RESUME_REF, "heading": _RESUME_HEADING, "offset": 0}),
+            _read_call("r2", {"ref": _RESUME_REF, "startLine": "85", "endLine": "103"}),
+        ],
+        [_visible_truncation("r1", 1200)],
+    )
+    scored_heading_to_lines = _score_resume(heading_to_string_lines)
+    assert scored_heading_to_lines.resume_attempted is True
+    assert scored_heading_to_lines.resume_range_preserved is True
+    assert scored_heading_to_lines.resume_success is True
+
+
+def test_resume_uses_locator_offset_when_missing_in_arguments_but_still_rejects_invalid_args():
+    """参数省略偏移时可回落读取成功结果的 locator.offset，但非法参数类型仍被拒绝。
+
+    @author 称霸幼儿园
+    """
+    follow_call = _read_call("r2", {"ref": _RESUME_REF, "heading": _RESUME_HEADING})
+    follow_call["result"] = json.dumps(
+        {"ref": _RESUME_REF, "truncated": False, "nextOffset": None, "locator": {"offset": 1200}}
+    )
+    locator_record = _resume_record(
+        [
+            _read_call("r1", {"ref": _RESUME_REF, "heading": _RESUME_HEADING, "offset": 0}),
+            follow_call,
+        ],
+        [_visible_truncation("r1", 1200)],
+    )
+    scored_locator = _score_resume(locator_record)
+    assert scored_locator.resume_attempted is True
+    assert scored_locator.resume_range_preserved is True
+    assert scored_locator.resume_success is True
+
+    invalid_bool_call = _read_call("r2", {"ref": _RESUME_REF, "startLine": True, "endLine": 30})
+    invalid_bool_call["result"] = json.dumps(
+        {
+            "ref": _RESUME_REF,
+            "truncated": False,
+            "nextOffset": None,
+            "locator": {"offset": 0, "startLine": 1, "endLine": 30},
+        }
+    )
+    invalid_record = _resume_record(
+        [
+            _read_call("r1", {"ref": _RESUME_REF, "heading": _RESUME_HEADING, "offset": 0}),
+            invalid_bool_call,
+        ],
+        [_visible_truncation("r1", 1200)],
+    )
+    scored_invalid = _score_resume(invalid_record)
+    assert scored_invalid.resume_attempted is False
+    assert scored_invalid.resume_range_preserved is False
+    assert scored_invalid.resume_success is False
+
+
+def _paged_heading_outline(
+    call_id: str,
+    spans: list[tuple[str, int, int]],
+    *,
+    page_num: int,
+    page_size: int = 50,
+) -> dict:
+    """构造带分页信息的 kb_outline 成功调用记录。
+
+    :param call_id: 调用标识
+    :param spans: （标题, 起始行, 结束行）列表
+    :param page_num: 页码，从 1 开始
+    :param page_size: 每页节点数
+    :return: 目录工具调用记录
+    @author 称霸幼儿园
+    """
+    nodes = [
+        {
+            "ref": _RESUME_REF,
+            "entityType": "heading",
+            "title": title,
+            "locator": {"startLine": start_line, "endLine": end_line},
+        }
+        for title, start_line, end_line in spans
+    ]
+    return {
+        "callId": call_id,
+        "name": "kb_outline",
+        "arguments": {"ref": _RESUME_REF, "page_num": page_num, "page_size": page_size},
+        "status": "SUCCESS",
+        "result": json.dumps(
+            {
+                "ref": _RESUME_REF,
+                "nodes": nodes,
+                "pageNum": page_num,
+                "pageSize": page_size,
+            }
+        ),
+    }
+
+
+def test_extract_heading_spans_selects_earliest_start_line_across_out_of_order_pages():
+    """目录分页乱序返回同名标题时，应按文档顺序绑定最小起始行的首个章节。
+
+    @author 称霸幼儿园
+    """
+    duplicate_title = "协议细节"
+    calls = [
+        _paged_heading_outline("o2", [(duplicate_title, 104, 200)], page_num=2, page_size=50),
+        _paged_heading_outline("o1", [(duplicate_title, 3, 103)], page_num=1, page_size=50),
+    ]
+    assert _extract_heading_spans(calls) == {(_RESUME_REF, duplicate_title): (3, 103)}
+
+    record = _resume_record(
+        [
+            *calls,
+            _read_call("r1", {"ref": _RESUME_REF, "heading": duplicate_title, "offset": 0}),
+            _read_call("r2", {"ref": _RESUME_REF, "startLine": 85, "endLine": 103}),
+        ],
+        [_visible_truncation("r1", 1200)],
+    )
+    scored = _score_resume(record, {"ref": "a_long_spec", "heading": duplicate_title})
+    assert scored.resume_attempted is True
+    assert scored.resume_range_preserved is True
+    assert scored.resume_success is True
+
+
+def test_extract_heading_spans_requires_contiguous_prefix_from_page_one():
+    """仅当第 1 页起的前缀页均已观测时才绑定后页标题跨度，跳页结果不得错绑。
+
+    @author 称霸幼儿园
+    """
+    later_only = [_paged_heading_outline("o2", [("协议细节", 104, 200)], page_num=2, page_size=2)]
+    assert _extract_heading_spans(later_only) == {}
+
+    later_only_record = _resume_record(
+        [
+            *later_only,
+            _read_call("r1", {"ref": _RESUME_REF, "heading": "协议细节", "offset": 0}),
+            _read_call("r2", {"ref": _RESUME_REF, "startLine": 85, "endLine": 103}),
+        ],
+        [_visible_truncation("r1", 1200)],
+    )
+    scored_later_only = _score_resume(later_only_record, {"ref": "a_long_spec", "heading": "协议细节"})
+    assert scored_later_only.resume_attempted is True
+    assert scored_later_only.resume_range_preserved is True
+    assert scored_later_only.resume_success is True
+
+    contiguous = [
+        _paged_heading_outline("o2", [("协议细节", 104, 200)], page_num=2, page_size=2),
+        _paged_heading_outline("o1", [("引言", 1, 2), ("概述", 3, 103)], page_num=1, page_size=2),
+    ]
+    assert _extract_heading_spans(contiguous) == {
+        (_RESUME_REF, "引言"): (1, 2),
+        (_RESUME_REF, "概述"): (3, 103),
+        (_RESUME_REF, "协议细节"): (104, 200),
+    }
+
+    gapped = [
+        _paged_heading_outline("o3", [("第三页标题", 201, 250)], page_num=3, page_size=2),
+        _paged_heading_outline("o1", [("引言", 1, 2), ("概述", 3, 103)], page_num=1, page_size=2),
+    ]
+    assert _extract_heading_spans(gapped) == {
+        (_RESUME_REF, "引言"): (1, 2),
+        (_RESUME_REF, "概述"): (3, 103),
+    }
+
+
+def test_resume_rejects_line_range_missing_end_line():
+    """缺少 endLine 的行号调用在标题转行号和首次行号续读两条路径下都必须判失败。
+
+    @author 称霸幼儿园
+    """
+    content = "\n".join(f"line-{index}" for index in range(22)) + "\n"
+    heading_to_open_line = _resume_record(
+        [
+            _heading_outline([(_RESUME_HEADING, 3, 103)]),
+            _read_call("r1", {"ref": _RESUME_REF, "heading": _RESUME_HEADING, "offset": 0}),
+            _read_call("r2", {"ref": _RESUME_REF, "startLine": 20}),
+        ],
+        [_visible_truncation("r1", 1200, content)],
+    )
+    scored_heading = _score_resume(heading_to_open_line)
+    assert scored_heading.resume_attempted is False
+    assert scored_heading.resume_range_preserved is False
+    assert scored_heading.resume_success is False
+
+    initial_open_line = _resume_record(
+        [
+            _read_call("r1", {"ref": _RESUME_REF, "startLine": 20, "offset": 0}),
+            _read_call("r2", {"ref": _RESUME_REF, "startLine": 20, "offset": 1200}),
+        ],
+        [_visible_truncation("r1", 1200)],
+    )
+    scored_initial = _score_resume(initial_open_line, {"ref": "a_long_spec"})
+    assert scored_initial.resume_attempted is False
+    assert scored_initial.resume_range_preserved is False
+    assert scored_initial.resume_success is False
 
 
 def test_score_case_detects_permission_leaks_without_prefix_false_positives_and_tracks_verify_stats():
