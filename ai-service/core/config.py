@@ -30,8 +30,6 @@ class HarnessRuntimeSettings(BaseModel):
     stream_idle_timeout_s: float = Field(default=30.0, gt=0, le=600)
     total_timeout_s: float = Field(default=120.0, gt=0, le=3600)
     heartbeat_interval_s: float = Field(default=5.0, gt=0, le=10)
-    history_recent_messages: int = Field(default=6, ge=2, le=100)
-    history_compaction_threshold: int = Field(default=8, ge=2, le=200)
     large_result_chars: int = Field(default=2000, ge=200, le=100000)
     large_result_preview_chars: int = Field(default=500, ge=50, le=10000)
     model_max_attempts: int = Field(default=2, ge=1, le=5)

@@ -4,8 +4,6 @@
 """
 
 import asyncio
-import hashlib
-import json
 import re
 import time
 import uuid
@@ -113,7 +111,6 @@ class ChatMessage(BaseModel):
 
     role: Literal["system", "user", "assistant", "tool"]
     content: str
-    summary: bool = False
     citations: list[HistoryCitation] = Field(default_factory=list)
     dependencies: list[str] = Field(default_factory=list)
     visual_dispatches: list[VisualDispatchRecord] = Field(default_factory=list)
@@ -163,7 +160,7 @@ class RunRequest(BaseModel):
 
     run_id: str = Field(min_length=1, max_length=128)
     input: str = Field(min_length=1)
-    agent: Literal["minimal", "knowledge-retrieval"] = "minimal"
+    agent: Literal["knowledge-retrieval"] = "knowledge-retrieval"
     conversation_id: str | int | None = None
     history: list[ChatMessage] = Field(default_factory=list)
     scope: RunScope | None = None
@@ -294,7 +291,6 @@ class ActionResult(BaseModel):
     error_category: ActionErrorCategory | None = None
     retryable: bool = False
     duration_ms: int = 0
-    action_key: str = Field(default="", exclude=True)
     evidence: list[EvidenceItem] = Field(default_factory=list)
     visuals: list[VisualAttachment] = Field(default_factory=list)
     diagnostics: dict[str, Any] = Field(default_factory=dict)
@@ -316,7 +312,6 @@ class Observation(BaseModel):
     error_category: ActionErrorCategory | None = None
     retryable: bool = False
     duration_ms: int = 0
-    action_key: str = Field(default="", exclude=True)
     evidence_ids: list[str] = Field(default_factory=list, exclude=True)
     visuals: list[VisualImageMeta] = Field(default_factory=list)
     diagnostics: dict[str, Any] = Field(default_factory=dict)
@@ -349,8 +344,8 @@ class AgentDefinition(BaseModel):
     version: str
     goal: str
     instructions: str
+    check: Any
     main_model: str = "agent_main"
-    compact_model: str = "fast"
     tools: list[str] = Field(default_factory=list)
     terminal_tool: str | None = None
     context_policy: dict[str, Any] = Field(default_factory=dict)
@@ -429,14 +424,6 @@ class RunWorkspace:
         """返回按写入顺序排列的证据。"""
         return list(self._evidence.values())
 
-    def evidence_fingerprint(self) -> str:
-        """返回证据集合的稳定摘要。
-
-        :return: SHA-256 摘要
-        """
-        value = json.dumps(sorted(self._evidence), ensure_ascii=False)
-        return hashlib.sha256(value.encode("utf-8")).hexdigest()
-
 
 @dataclass
 class RunContext:
@@ -461,11 +448,9 @@ class RunContext:
     usage: TokenUsage = field(default_factory=TokenUsage)
     model_turns: int = 0
     tool_calls: int = 0
-    verification_attempts: int = 0
-    hints: list[str] = field(default_factory=list)
-    budget_hints: list[str] = field(default_factory=list)
-    last_hints: list[str] = field(default_factory=list)
-    force_finish: bool = False
+    evidence_seen: int = 0
+    stalled_rounds: int = 0
+    revised: bool = False
     answer: str = ""
     answer_notices: list[str] = field(default_factory=list)
     outcome: RunOutcome | None = None
@@ -475,10 +460,6 @@ class RunContext:
     scope_knowledge_bases: dict[int, str] = field(default_factory=dict)
     process_view: Any = field(default=None, repr=False)
     cancel_event: asyncio.Event = field(default_factory=asyncio.Event)
-    action_signatures: list[str] = field(default_factory=list)
-    evidence_fingerprints: list[str] = field(default_factory=list)
-    action_errors: list[str] = field(default_factory=list)
-    no_progress_strikes: int = 0
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     monotonic_started: float = field(default_factory=time.monotonic)
 
@@ -504,13 +485,3 @@ class RunContext:
     def cancel(self) -> None:
         """记录取消请求。"""
         self.cancel_event.set()
-
-    def apply_updates(self, updates: dict[str, Any]) -> None:
-        """应用中间件允许的状态变更。
-
-        :param updates: 状态字段与值
-        """
-        allowed = {"force_finish", "budget_hints"}
-        for key, value in updates.items():
-            if key in allowed:
-                setattr(self, key, value)

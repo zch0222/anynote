@@ -3,7 +3,7 @@
 按最后一条用户消息里的标记选择脚本，标记后可跟 ``key=value`` 参数；query 与 heading 的值用下划线表示空格。
 
 - ``M17PROCESS``：三轮输出思考，依次调用 kb_list、kb_search，再以带编号的正文作答
-- ``M167…`` / ``M168SEARCH``：先按 query（缺省为标记本身）调用 kb_search；有证据则附逐字原文以已回答结束，否则以未找到结束
+- ``M167…`` / ``M168SEARCH``：先按 query（缺省为标记本身）调用 kb_search；有证据则带引用正文作答，否则以未找到结束
 - ``M168READ``：按 ref（可带 heading、offset）调用 kb_read 后引用正文作答
 - ``M168GREP``：按 ref 与 pattern 调用 kb_grep 后报告命中
 - ``M168RESUME``：按返回的 contentNextOffset 或 nextOffset 反复续读，保留原 ref、subtype 与 heading，读完后作答
@@ -108,6 +108,21 @@ def parse_prompt(text: str) -> ScriptedPrompt | None:
     return ScriptedPrompt(marker=match.group(1), params=params)
 
 
+def prompt_from_messages(messages: list[dict]) -> ScriptedPrompt | None:
+    """从最近一条带脚本标记的用户消息解析提示。
+
+    :param messages: OpenAI 格式的消息列表
+    :return: 最近一个可识别的脚本提示
+    """
+    for item in reversed(messages):
+        if item.get("role") != "user":
+            continue
+        prompt = parse_prompt(message_text(item))
+        if prompt is not None:
+            return prompt
+    return None
+
+
 def tool_json(message: dict) -> dict:
     """从 tool 消息内容里取 JSON 载荷。
 
@@ -207,14 +222,12 @@ def tool_turn_count(messages: list[dict]) -> int:
     return sum(1 for item in messages if item.get("role") == "assistant" and item.get("tool_calls"))
 
 
-def finish(outcome: str, citations: list[dict] | None = None) -> tuple[str, dict]:
-    """构造 agent_finish 的工具调用。
+def not_found() -> tuple[str, dict]:
+    """构造无参数 report_not_found 工具调用。
 
-    :param outcome: 运行结果类型
-    :param citations: 正文类引用列表
-    :return: 工具名与参数
+    :return: 工具名与空参数
     """
-    return "agent_finish", {"outcome": outcome, "citations": citations or []}
+    return "report_not_found", {}
 
 
 def search_args(prompt: ScriptedPrompt, limit: int = 3) -> dict:
@@ -301,11 +314,9 @@ def plan_turn(prompt: ScriptedPrompt | None, messages: list[dict], attempt: int)
         if turn == 0:
             return Turn(tool=("kb_search", search_args(prompt)))
         if items and turn == 1:
-            first = items[0]
-            index = evidence_index(first)
-            citations = [{"index": index, "quote": str(first.get("content") or "")[:200]}]
-            return Turn(text_parts=(SEARCH_ANSWER.format(index=index),), tool=finish("ANSWERED", citations))
-        return Turn(tool=finish("NOT_FOUND"))
+            index = evidence_index(items[0])
+            return Turn(text_parts=(SEARCH_ANSWER.format(index=index),))
+        return Turn(tool=not_found())
 
     if marker == "M168READ":
         if turn == 0:
@@ -353,7 +364,7 @@ def plan_turn(prompt: ScriptedPrompt | None, messages: list[dict], attempt: int)
         marks = "".join(f"[{evidence_index(item)}]" for item in items)
         return Turn(text_parts=(f"按文档要求列出全部笔记：{titles}{marks}",))
 
-    return Turn(tool=finish("NOT_FOUND"))
+    return Turn(tool=not_found())
 
 
 def abort_connection(handler: BaseHTTPRequestHandler) -> None:
@@ -492,7 +503,7 @@ def make_handler(state: ScriptedState, pace: float = 1.0) -> type[BaseHTTPReques
             messages = request.get("messages", [])
             question = next((message_text(item) for item in reversed(messages) if item.get("role") == "user"), "")
             state.remember(messages)
-            prompt = parse_prompt(question)
+            prompt = prompt_from_messages(messages)
             reasoning_carried = [
                 item.get("reasoning_content") for item in messages if item.get("role") == "assistant" and item.get("tool_calls")
             ]

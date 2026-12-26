@@ -5,6 +5,7 @@
 
 from typing import Any
 
+from agents.knowledge_retrieval.response import check_answer
 from clients._internal import InternalServiceError
 from clients.file import FileSizeLimitError
 from core.config import HarnessRuntimeSettings
@@ -253,7 +254,7 @@ def make_tool_run(scope: RunScope | None = None, snap: ModelCatalogSnapshot | No
                   ocr_enabled: bool = False) -> RunContext:
     """构造带全部知识工具的运行上下文。"""
     agent = AgentDefinition(name="kb-test", version="1", goal="测试", instructions="测试",
-                            tools=list(KNOWLEDGE_TOOL_NAMES))
+                            check=check_answer, tools=list(KNOWLEDGE_TOOL_NAMES))
     return RunContext(
         request=RunRequest(runId=run_id, input="问题", scope=scope),
         agent=agent,

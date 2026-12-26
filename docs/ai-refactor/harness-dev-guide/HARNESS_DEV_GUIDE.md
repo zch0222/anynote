@@ -3,7 +3,7 @@
 > 版本：v1.0 | 创建：2026-12-26
 > 适用范围：`ai-service/harness/`、`ai-service/agents/`（代码和指令），以及为了改变 Agent 行为而改的工具描述、评测题和评分器
 > 谁要看：所有要改 Agent 行为的人和编程助手（Claude Code、Codex）。动手前先读第 1–4 节
-> 生效时间：规范立即生效。第 8 节的自动门禁随[简化方案](../harness-simplification/HARNESS_SIMPLIFICATION_PLAN.md)阶段 0 接入，接入前按自查清单人工检查
+> 生效时间：规范立即生效。第 8 节的自动门禁已随[简化方案](../harness-simplification/HARNESS_SIMPLIFICATION_PLAN.md)阶段 0 接入，并进入默认 `pytest`。
 
 为什么要有这份规范：Agent 循环上线两周多，主循环从 316 行长到 584 行，指令从 442 字长到 1910 字。除了新功能，很多是评测或评审没过就补一条判断，补上以后很少回头删。结果有 6 条规则开始误伤正常提问，例如照指令续读长文会整轮失败（见[简化方案 §2.1](../harness-simplification/HARNESS_SIMPLIFICATION_PLAN.md#21-会误伤正常提问的规则)）。
 
@@ -69,7 +69,7 @@
 
 **可以让整轮失败的情况只有六种**：权限无法确认、模型不可用或超时、上下文放不下、模型始终没有给出正文、用户取消、内部异常。其他情况要么继续，要么带标注交付。
 
-第 5 条提到的 `stopping.py`、`lifecycle.py` 由简化方案引入。在那之前，对应的位置是 `harness/budget.py` 和 `harness/loop.py`，同样不要再开第二处。
+第 5 条提到的 `stopping.py` 与 `lifecycle.py` 是唯一收束决定点和运行级事件出口；`loop.py` 只负责编排，不再开第二处。
 
 ## 5. 复杂度上限
 
@@ -120,7 +120,7 @@
 8. 可选能力失败时，运行还能继续吗？
 9. 跑了哪些评测？和基线相比，哪些题变差了？
 
-阶段 0 接入后，能自动检查的部分由 `ai-service/tests/test_harness_rules.py` 负责，随 `pytest` 一起跑：
+自动门禁由 `ai-service/tests/test_harness_rules.py` 负责，随默认 `pytest` 一起运行：
 
 | 检查 | 拦住什么 |
 |---|---|

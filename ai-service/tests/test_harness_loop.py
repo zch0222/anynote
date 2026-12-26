@@ -1,4 +1,4 @@
-"""五阶段循环确定性测试。
+"""Harness 循环确定性测试。
 
 @author 称霸幼儿园
 """
@@ -9,7 +9,7 @@ from agents import load_agent
 from core.config import HarnessRuntimeSettings
 from harness.action.registry import ToolOutput, ToolRegistry, ToolSpec
 from harness.events import EventBus
-from harness.models import ModelChunk, RunOutcome, RunState, TokenUsage, ToolCall
+from harness.models import EvidenceItem, ModelChunk, RunOutcome, RunState, TokenUsage, ToolCall
 from models.scripted import ScriptedModel, ScriptStep
 from tests.conftest import collect_events, make_harness, make_run
 from tests.test_action import SearchArgs
@@ -42,10 +42,9 @@ async def test_normal_completion_emits_ordered_events_and_usage():
     assert [event.type for event in events] == [
         "run.started",
         "state",
-        "text.delta",
-        "text.delta",
         "usage",
         "state",
+        "text.delta",
         "state",
         "run.finished",
     ]
@@ -121,7 +120,7 @@ async def test_model_turn_budget_exhaustion_fails_with_error():
 
 
 async def test_no_progress_forces_final_answer_without_tools():
-    """连续重复行动后强制收束，最终模型调用不再携带工具。"""
+    """连续三轮无新证据后收束，最终模型调用不再携带工具。"""
     registry = ToolRegistry()
 
     async def handler(_args, _action):
@@ -139,13 +138,13 @@ async def test_no_progress_forces_final_answer_without_tools():
     )
     run = make_run(["search"])
     events = await collect_events(make_harness(model, registry), run)
-    assert run.force_finish is True
+    assert run.stalled_rounds == 3
     assert model.calls[-1]["tools"] == []
     assert events[-1].data["outcome"] == "ANSWERED"
 
 
 async def test_knowledge_first_no_progress_allows_parameter_correction():
-    """知识检索首次无进展时允许修正参数或换法检索，第二次无进展才强制收束。
+    """知识检索前两次无新证据允许修正，第三次后进入最后一轮。
 
     @author 称霸幼儿园
     """
@@ -169,7 +168,7 @@ async def test_knowledge_first_no_progress_allows_parameter_correction():
     events = await collect_events(make_harness(model, registry), run)
 
     messages = [str(message) for call in model.calls for message in call["messages"]]
-    assert any("上一轮没有新增进展，请更换方法或参数" in message for message in messages)
+    assert any("上一轮没有新增证据，请更换方法或参数" in message for message in messages)
     assert not any("不再调用检索工具" in message for message in messages)
     assert sum(event.type == "tool.finished" for event in events) == 3
 
@@ -219,7 +218,6 @@ async def test_reasoning_events_emitted_to_user_view():
 async def test_step_note_emitted_for_tool_turn_text():
     """结构化模式下工具轮的过程说明整段发出。"""
     from harness.models import AgentDefinition
-    from agents.minimal.agent import load_minimal_agent
 
     registry = ToolRegistry()
 
@@ -237,9 +235,9 @@ async def test_step_note_emitted_for_tool_turn_text():
     )
     agent = AgentDefinition(
         **{
-            **load_minimal_agent().model_dump(),
+            **make_run().agent.model_dump(),
             "tools": ["noop_tool"],
-            "terminal_tool": "agent_finish",
+            "terminal_tool": None,
         }
     )
     model = ScriptedModel(
@@ -260,16 +258,7 @@ async def test_step_note_emitted_for_tool_turn_text():
             ),
             ScriptStep(
                 [
-                    ModelChunk(
-                        tool_calls=[
-                            ToolCall(
-                                call_id="c2",
-                                name="agent_finish",
-                                arguments={"outcome": "ANSWERED", "answer": "最终回答"},
-                            ),
-                        ],
-                        finish=True,
-                    ),
+                    ModelChunk(text_delta="最终回答", finish=True),
                 ]
             ),
         ]
@@ -330,28 +319,18 @@ async def test_tool_target_and_result_projection():
             ),
             ScriptStep(
                 [
-                    ModelChunk(
-                        tool_calls=[
-                            ToolCall(
-                                call_id="c2",
-                                name="agent_finish",
-                                arguments={"outcome": "ANSWERED", "answer": "最终回答"},
-                            ),
-                        ],
-                        finish=True,
-                    ),
+                    ModelChunk(text_delta="最终回答", finish=True),
                 ]
             ),
         ]
     )
-    from agents.minimal.agent import load_minimal_agent
     from harness.models import AgentDefinition
 
     agent = AgentDefinition(
         **{
-            **load_minimal_agent().model_dump(),
+            **make_run().agent.model_dump(),
             "tools": ["kb_search"],
-            "terminal_tool": "agent_finish",
+            "terminal_tool": None,
         }
     )
     run = make_run()
@@ -418,25 +397,18 @@ async def test_tool_result_count_uses_diagnostics():
             ),
             ScriptStep(
                 [
-                    ModelChunk(
-                        tool_calls=[
-                            ToolCall(call_id="c3", name="agent_finish",
-                                     arguments={"outcome": "ANSWERED", "answer": "最终回答"}),
-                        ],
-                        finish=True,
-                    ),
+                    ModelChunk(text_delta="最终回答", finish=True),
                 ]
             ),
         ]
     )
-    from agents.minimal.agent import load_minimal_agent
     from harness.models import AgentDefinition
 
     agent = AgentDefinition(
         **{
-            **load_minimal_agent().model_dump(),
+            **make_run().agent.model_dump(),
             "tools": ["kb_read", "kb_search"],
-            "terminal_tool": "agent_finish",
+            "terminal_tool": None,
         }
     )
     run = make_run()
@@ -447,3 +419,149 @@ async def test_tool_result_count_uses_diagnostics():
     assert results["c2"]["count"] == 0
     assert results["c2"]["items"] == []
 
+
+
+def _evidence_registry():
+    """构造每次调用都登记新证据的测试工具。"""
+    registry = ToolRegistry()
+    counter = 0
+
+    async def handler(_args, _action):
+        nonlocal counter
+        counter += 1
+        return ToolOutput(
+            content=f"结果{counter}",
+            evidence=[EvidenceItem(
+                evidence_id=f"E{counter}",
+                source_type="note",
+                source_id=f"note:{counter}",
+                content=f"新证据{counter}",
+            )],
+        )
+
+    registry.register(ToolSpec("search", "搜索", "搜索", SearchArgs, handler))
+    return registry
+
+
+def _query_step(index: int, *, prefix: str = "page") -> ScriptStep:
+    """构造参数高度相似的一次查询轮。"""
+    query = "相同前缀" * 30 + f"-{prefix}-{index}"
+    return ScriptStep([ModelChunk(tool_calls=[ToolCall(
+        call_id=f"call-{index}", name="search", arguments={"query": query},
+    )])])
+
+
+async def test_similar_calls_with_new_evidence_complete_all_six_rounds():
+    """相似参数连续六轮都有新证据时不触发停滞并正常作答。
+
+    @author 称霸幼儿园
+    """
+    model = ScriptedModel([
+        *[_query_step(index) for index in range(1, 7)],
+        ScriptStep([ModelChunk(text_delta="六轮证据已读完", finish=True)]),
+    ])
+    run = make_run(["search"], HarnessRuntimeSettings(model_turns=8))
+
+    events = await collect_events(make_harness(model, _evidence_registry()), run)
+
+    assert run.outcome == RunOutcome.ANSWERED
+    assert len(model.calls) == 7
+    assert sum(event.type == "tool.finished" for event in events) == 6
+    assert not any(event.type == "error" for event in events)
+
+
+async def test_model_turn_limit_uses_one_final_answer_turn_without_tools():
+    """第三轮达到模型轮数上限时不提供工具并记录收束原因。
+
+    @author 称霸幼儿园
+    """
+    model = ScriptedModel([
+        _query_step(1),
+        _query_step(2),
+        ScriptStep([ModelChunk(text_delta="根据已有证据作答", finish=True)]),
+    ])
+    run = make_run(["search"], HarnessRuntimeSettings(model_turns=3))
+
+    events = await collect_events(make_harness(model, _evidence_registry()), run)
+
+    assert run.outcome == RunOutcome.ANSWERED
+    assert model.calls[-1]["tools"] == []
+    model_traces = [event for event in events if event.type == "trace.model"]
+    assert model_traces[-1].data["attributes"]["wrapUp"] == "BUDGET_MODEL_TURNS"
+
+
+async def test_final_turn_tool_call_is_not_executed_and_uses_wrap_up_reason():
+    """最后一轮只返回工具调用时工具不执行，以收束原因失败。
+
+    @author 称霸幼儿园
+    """
+    model = ScriptedModel([_query_step(1)])
+    run = make_run(["search"], HarnessRuntimeSettings(model_turns=1))
+
+    events = await collect_events(make_harness(model, _evidence_registry()), run)
+
+    error = next(event for event in events if event.type == "error")
+    assert model.calls[0]["tools"] == []
+    assert run.tool_calls == 0
+    assert run.outcome == RunOutcome.FAILED
+    assert error.data["category"] == "BUDGET_MODEL_TURNS"
+
+
+async def test_parallel_calls_over_tool_limit_return_failure_and_continue():
+    """五次并发只允许执行四次，第五次写回失败后在最后一轮作答。
+
+    @author 称霸幼儿园
+    """
+    registry = ToolRegistry()
+
+    async def handler(_args, _action):
+        return ToolOutput("ok")
+
+    registry.register(ToolSpec("search", "搜索", "搜索", SearchArgs, handler))
+    calls = [ToolCall(call_id=f"c{index}", name="search", arguments={"query": str(index)}) for index in range(5)]
+    model = ScriptedModel([
+        ScriptStep([ModelChunk(tool_calls=calls)]),
+        ScriptStep([ModelChunk(text_delta="已处理剩余次数", finish=True)]),
+    ])
+    run = make_run(["search"], HarnessRuntimeSettings(tool_calls=4))
+
+    events = await collect_events(make_harness(model, registry), run)
+
+    assert run.outcome == RunOutcome.ANSWERED
+    assert run.tool_calls == 4
+    assert len(model.calls) == 2
+    assert model.calls[-1]["tools"] == []
+    action_trace = next(event for event in events if event.type == "trace.action")
+    actions = action_trace.data["attributes"]["actions"]
+    assert len(actions) == 5
+    assert actions[-1]["status"] == "FAILED"
+    assert actions[-1]["diagnostics"]["reason"] == "TOOL_CALLS_EXHAUSTED"
+
+
+async def test_three_rounds_without_new_evidence_then_wrap_up():
+    """连续三轮没有新证据后第四轮不提供工具并记录 NO_PROGRESS。
+
+    @author 称霸幼儿园
+    """
+    registry = ToolRegistry()
+
+    async def handler(_args, _action):
+        return ToolOutput("same")
+
+    registry.register(ToolSpec("search", "搜索", "搜索", SearchArgs, handler))
+    call = ToolCall(call_id="same-call", name="search", arguments={"query": "q"})
+    model = ScriptedModel([
+        ScriptStep([ModelChunk(tool_calls=[call])]),
+        ScriptStep([ModelChunk(tool_calls=[call])]),
+        ScriptStep([ModelChunk(tool_calls=[call])]),
+        ScriptStep([ModelChunk(text_delta="停滞后作答", finish=True)]),
+    ])
+    run = make_run(["search"])
+
+    events = await collect_events(make_harness(model, registry), run)
+
+    assert run.outcome == RunOutcome.ANSWERED
+    assert len(model.calls) == 4
+    assert model.calls[-1]["tools"] == []
+    model_traces = [event for event in events if event.type == "trace.model"]
+    assert model_traces[-1].data["attributes"]["wrapUp"] == "NO_PROGRESS"

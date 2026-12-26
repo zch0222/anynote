@@ -3,12 +3,12 @@
 @author 称霸幼儿园
 """
 
-from agents.minimal.agent import load_minimal_agent
 from core.config import HarnessRuntimeSettings
 from harness.context.builder import ContextBuilder
 from harness.events import EventBus
 from harness.loop import Harness
-from harness.models import AgentDefinition, RunContext, RunRequest
+from harness.models import AgentDefinition, RunContext, RunOutcome, RunRequest
+from harness.verdict import EMPTY_OUTPUT_HINT, ModelReply, Verdict, VerificationIssue
 from models.catalog import ModelCatalogSnapshot
 
 
@@ -17,6 +17,30 @@ class CharacterCounter:
 
     def count(self, content: str) -> int:
         return len(content)
+
+
+def _check_test_answer(run: RunContext, reply: ModelReply, repair_exhausted: bool = False) -> Verdict:
+    """核对测试最小契约的正文与空回复。"""
+    if not reply.text.strip():
+        issue = VerificationIssue(code="EMPTY_ANSWER", detail="回答正文为空")
+        return Verdict(
+            outcome=RunOutcome.FAILED,
+            issues=[issue],
+            problem=None if repair_exhausted else EMPTY_OUTPUT_HINT,
+        )
+    return Verdict(outcome=RunOutcome.ANSWERED, answer=reply.text.strip())
+
+
+def _test_agent(tools: list[str] | None = None) -> AgentDefinition:
+    """构造不依赖生产 Agent 的最小测试契约。"""
+    return AgentDefinition(
+        name="test-minimal",
+        version="1",
+        goal="测试 Harness 循环",
+        instructions="按测试脚本作答。",
+        check=_check_test_answer,
+        tools=tools or [],
+    )
 
 
 def make_run(
@@ -31,39 +55,29 @@ def make_run(
     :param history: 会话历史
     :return: 运行上下文
     """
-    agent = load_minimal_agent()
-    if tools:
-        agent = AgentDefinition(
-            **{
-                **agent.model_dump(),
-                "tools": tools,
-            }
-        )
     request = RunRequest(run_id="run-test", input="测试问题", history=history or [])
     return RunContext(
         request=request,
-        agent=agent,
+        agent=_test_agent(tools),
         runtime=runtime or HarnessRuntimeSettings(),
         model_snapshot=ModelCatalogSnapshot(version="0:0"),
         access_token="secret-user-token",
     )
 
 
-def make_harness(model, registry=None, middlewares=None, verifier=None) -> Harness:
+def make_harness(model, registry=None, middlewares=None) -> Harness:
     """构造使用字符计数的 Harness。
 
     :param model: 脚本化模型
     :param registry: 工具注册表
     :param middlewares: 自定义中间件
-    :param verifier: 验证器
     :return: Harness 实例
     """
     return Harness(
         model,
         registry=registry,
         middlewares=middlewares,
-        verifier=verifier,
-        context_builder=ContextBuilder(model, CharacterCounter()),
+        context_builder=ContextBuilder(CharacterCounter()),
     )
 
 

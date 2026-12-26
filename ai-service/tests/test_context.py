@@ -1,4 +1,4 @@
-"""上下文构建、压缩与清单测试。
+"""上下文构建、历史限额与清单测试。
 
 @author 称霸幼儿园
 """
@@ -6,98 +6,85 @@
 import json
 
 from core.config import HarnessRuntimeSettings
-from harness.budget import BudgetMiddleware
 from harness.context.builder import ContextBuilder
-from harness.middleware import Hook, MiddlewareContext
-from harness.models import ChatMessage, EvidenceItem, ModelChunk, TokenUsage
-from harness.middleware import MiddlewareDecision
-from models.scripted import ScriptedModel, ScriptStep
+from harness.models import ChatMessage, EvidenceItem
 from tests.conftest import CharacterCounter, make_run
 
 
-async def test_history_compaction_uses_fast_model_and_keeps_recent_messages():
-    """较早历史由 fast 压缩，最近原文和清单处理标记保留。"""
-    model = ScriptedModel(
-        [
-            ScriptStep(
-                [
-                    ModelChunk(
-                        text_delta="目标：测试；出处：note:1",
-                        usage=TokenUsage(prompt_tokens=8, completion_tokens=3, total_tokens=11, known=True),
-                    )
-                ]
-            )
-        ]
-    )
-    history = [ChatMessage(role="user", content=f"历史 {index}") for index in range(10)]
+async def test_history_is_capped_at_quarter_window_without_calling_another_model():
+    """六十条历史只按窗口四分之一保留最近整条消息，不调用压缩模型。
+
+    @author 称霸幼儿园
+    """
+    history = [
+        ChatMessage(role="user" if index % 2 == 0 else "assistant", content=f"历史{index}：" + "事" * 400)
+        for index in range(60)
+    ]
     run = make_run(history=history)
-    run.runtime.history_compaction_threshold = 8
-    run.runtime.history_recent_messages = 4
-    builder = ContextBuilder(model, CharacterCounter())
-    result = await builder.build(run, [])
-    await builder.build(run, [])
-    assert len(model.calls) == 1
-    assert model.calls[0]["logicalName"] == "fast"
-    assert model.calls[0]["containsKnowledge"] is True
-    assert "历史 9" in result.messages[-2]["content"]
-    assert any(item.transform == "SUMMARY" for item in result.manifest.entries)
-    assert run.history[0].summary is True
-    assert result.additional_usage.total_tokens == 11
+
+    result = await ContextBuilder(CharacterCounter()).build(run, [])
+
+    history_entries = [item for item in result.manifest.entries if item.source_type == "history"]
+    assert sum(item.token_count for item in history_entries) <= run.runtime.context_tokens // 4
+    assert all(item.transform == "ORIGINAL" for item in history_entries)
+    history_messages = [
+        message["content"] for message in result.messages
+        if message["role"] == "user" and message["content"].startswith(("user: 历史", "assistant: 历史"))
+    ]
+    assert history_messages[-1].startswith("assistant: 历史59：")
+    assert all("事" * 400 in content for content in history_messages)
 
 
-def test_history_summary_uses_structured_flag_instead_of_content_prefix():
-    """历史层只按结构化摘要字段设置处理标记。"""
-    prefixed = ContextBuilder._history_layer(
-        0, ChatMessage(role="user", content="[历史摘要]\n用户原文")
-    )
-    generated = ContextBuilder._history_layer(
-        1, ChatMessage(role="user", content="压缩结果", summary=True)
-    )
+async def test_system_prompt_does_not_contain_remaining_budget_or_hints():
+    """系统提示不包含剩余轮数、剩余次数或逐轮提示。
 
-    assert prefixed.transform == "ORIGINAL"
-    assert generated.transform == "SUMMARY"
+    @author 称霸幼儿园
+    """
+    run = make_run(runtime=HarnessRuntimeSettings(model_turns=5, tool_calls=10))
+    run.model_turns = 4
+    run.tool_calls = 9
+    builder = ContextBuilder(CharacterCounter())
+
+    first = await builder.build(run, [])
+    second = await builder.build(run, [])
+
+    assert first.messages[0]["content"] == second.messages[0]["content"]
+    system = first.messages[0]["content"]
+    assert "modelTurnsRemaining" not in system
+    assert "toolCallsRemaining" not in system
+    assert '"hints"' not in system
 
 
 async def test_workspace_evidence_is_not_injected_before_question():
     """工具登记的证据只随对应 tool 消息进入上下文，不在问题前单独注入。"""
     run = make_run()
-    run.workspace.add_evidence(
-        [
-            EvidenceItem(
-                evidence_id="e1",
-                source_type="note",
-                source_id="note:1#2",
-                content="不应单独注入的正文",
-                version="7",
-                permission_basis="成员",
-            )
-        ]
-    )
-    result = await ContextBuilder(ScriptedModel([]), CharacterCounter()).build(run, [])
+    run.workspace.add_evidence([
+        EvidenceItem(
+            evidence_id="e1",
+            source_type="note",
+            source_id="note:1#2",
+            content="不应单独注入的正文",
+            version="7",
+            permission_basis="成员",
+        )
+    ])
+    result = await ContextBuilder(CharacterCounter()).build(run, [])
 
     assert all("不应单独注入的正文" not in str(message.get("content")) for message in result.messages)
     assert all(entry.source_type != "note" for entry in result.manifest.entries)
 
 
-async def test_context_budget_rejects_overflow_instead_of_calling_model():
-    """编译结果超过上下文预算时中间件短路。"""
-    run = make_run(runtime=HarnessRuntimeSettings(context_tokens=1024))
-    prepared = type("Prepared", (), {"token_count": 1025})()
-    decision = await BudgetMiddleware().handle(
-        MiddlewareContext(run=run, hook=Hook.AFTER_PREPARE, payload=prepared)
-    )
-    assert decision.error_category == "BUDGET_CONTEXT_TOKENS"
-    assert decision.outcome == "FAILED"
-
-
-def test_manifest_does_not_contain_access_token():
-    """清单字段不保存用户令牌。"""
+async def test_manifest_does_not_contain_access_token():
+    """清单字段与运行表示不保存用户令牌。"""
     run = make_run()
-    run.workspace.add_evidence(
-        [EvidenceItem(evidence_id="e1", source_type="note", source_id="1", content="正文")]
-    )
-    assert "secret-user-token" not in run.workspace.evidence_fingerprint()
+    run.workspace.add_evidence([
+        EvidenceItem(evidence_id="e1", source_type="note", source_id="1", content="正文")
+    ])
+
+    result = await ContextBuilder(CharacterCounter()).build(run, [])
+
     assert "secret-user-token" not in repr(run)
+    assert "secret-user-token" not in json.dumps(result.manifest.model_dump(mode="json"), ensure_ascii=False)
 
 
 async def test_context_sends_tool_definitions_only_in_tools_parameter():
@@ -109,9 +96,8 @@ async def test_context_sends_tool_definitions_only_in_tools_parameter():
             "function": {"name": "search", "description": "搜索", "parameters": {"type": "object"}},
         }
     ]
-    model = ScriptedModel([])
 
-    result = await ContextBuilder(model, CharacterCounter()).build(run, tools)
+    result = await ContextBuilder(CharacterCounter()).build(run, tools)
 
     system = result.messages[0]["content"]
     tool_layer = next(item for item in result.manifest.entries if item.source_type == "tools")
@@ -122,21 +108,3 @@ async def test_context_sends_tool_definitions_only_in_tools_parameter():
     assert result.token_count == len(json.dumps(result.messages, ensure_ascii=False)) + len(
         json.dumps(tools, ensure_ascii=False)
     )
-
-
-async def test_budget_hint_is_recomputed_without_accumulating_between_turns():
-    """接近预算上限的持续提示每轮重新计算，不在系统提示中累积重复项。"""
-    run = make_run(runtime=HarnessRuntimeSettings(model_turns=5))
-    run.model_turns = 4
-    builder = ContextBuilder(ScriptedModel([]), CharacterCounter())
-    middleware = BudgetMiddleware()
-
-    first = await middleware.handle(MiddlewareContext(run=run, hook=Hook.BEFORE_PREPARE))
-    run.apply_updates(first.state_updates)
-    first_result = await builder.build(run, [])
-    second = await middleware.handle(MiddlewareContext(run=run, hook=Hook.BEFORE_PREPARE))
-    run.apply_updates(second.state_updates)
-    second_result = await builder.build(run, [])
-
-    assert first_result.messages[0]["content"].count("模型轮数接近上限") == 1
-    assert second_result.messages[0]["content"].count("模型轮数接近上限") == 1

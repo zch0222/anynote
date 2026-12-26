@@ -27,6 +27,9 @@ async def test_cancel_active_run_is_accepted_once():
         RuntimeConfigStore(settings.runtime_defaults()),
         Providers(),
         ScriptedModel([ScriptStep(delay_s=10)]),
+        knowledge=FakeKnowledgeClient(),
+        index=FakeIndexReader(),  # type: ignore[arg-type]
+        searcher=HybridSearcher(None),
     )
     session = await manager.create(RunRequest(run_id="cancel-1", input="问题"), "token")
     await asyncio.sleep(0.01)
@@ -51,8 +54,8 @@ async def test_create_loads_knowledge_agent_and_registers_its_tools():
                         tool_calls=[
                             ToolCall(
                                 call_id="finish-none",
-                                name="agent_finish",
-                                arguments={"outcome": "NOT_FOUND"},
+                                name="report_not_found",
+                                arguments={},
                             )
                         ]
                     )
@@ -100,7 +103,11 @@ async def test_create_loads_knowledge_agent_and_registers_its_tools():
         "kb_query",
         "kb_related",
         "kb_view_doc",
-        "agent_finish",
+        "report_not_found",
+    }
+    terminal = next(item for item in model.calls[0]["tools"] if item["function"]["name"] == "report_not_found")
+    assert terminal["function"]["parameters"] == {
+        "type": "object", "properties": {}, "additionalProperties": False,
     }
     assert any(event.type == "run.finished" for event in events)
     assert not any(event.type == "tool.started" and event.data["name"] == "kb_search" for event in events)

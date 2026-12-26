@@ -9,8 +9,6 @@ harness:
   stream-idle-timeout-s: 30
   total-timeout-s: 120
   heartbeat-interval-s: 5
-  history-recent-messages: 6
-  history-compaction-threshold: 8
   large-result-chars: 2000
   large-result-preview-chars: 500
   model-max-attempts: 2

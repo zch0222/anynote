@@ -43,33 +43,22 @@ class ToolArgs(BaseModel):
 
 
 def structured_agent(tools: list[str]) -> AgentDefinition:
-    """构造带终止工具的 Agent 定义。
+    """构造带测试工具的 Agent 定义。
 
     :param tools: 可用工具名
     :return: Agent 定义
     """
-    from agents.minimal.agent import load_minimal_agent
-
-    return AgentDefinition(**{**load_minimal_agent().model_dump(), "tools": tools, "terminal_tool": "agent_finish"})
+    return AgentDefinition(**{**make_run().agent.model_dump(), "tools": tools, "terminal_tool": None})
 
 
 def finish_steps(answer: str = "最终回答", count: int = 2) -> list[ScriptStep]:
-    """生成若干个提交回答的模型轮（校验修复时会用到第二轮）。
+    """生成若干个正文作答的模型轮。
 
     :param answer: 回答正文
     :param count: 轮数
     :return: 模型脚本
     """
-    return [
-        ScriptStep([
-            ModelChunk(
-                tool_calls=[ToolCall(call_id=f"fin{index}", name="agent_finish",
-                                     arguments={"outcome": "ANSWERED", "answer": answer})],
-                finish=True,
-            )
-        ])
-        for index in range(count)
-    ]
+    return [ScriptStep([ModelChunk(text_delta=answer, finish=True)]) for _index in range(count)]
 
 
 def evidence(evidence_id: str, source_id: str, title: str, kb_id: int = 3, kb_name: str = "课程库") -> EvidenceItem:
@@ -134,8 +123,7 @@ async def test_concurrent_runs_on_one_harness_do_not_cross():
         return ToolOutput(content="结果", evidence=[evidence("E1", "note:111", "A的笔记")])
 
     registry.register(ToolSpec("slow_a", "慢工具", "测试", ToolArgs, slow))
-    finish_a = ModelChunk(tool_calls=[ToolCall(call_id="fa", name="agent_finish",
-                                               arguments={"outcome": "ANSWERED", "answer": "A答[1]"})])
+    finish_a = ModelChunk(text_delta="A答[1]")
     model = RoutingModel({
         "A问题": [
             [

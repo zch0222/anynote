@@ -655,3 +655,43 @@ def test_recover_rejects_tampered_binding_backup(tmp_path, monkeypatch, capsys):
         assert marker in outcome["error"]
         assert deleted == [(77, "m168admffff0000")]
         assert "m168admffff0000" not in state_path.read_text(encoding="utf-8")
+
+
+def test_restore_clears_null_provider_and_model_from_empty_snapshot(monkeypatch):
+    """空快照恢复时清空旧供应商与模型字段，避免更新忽略 NULL 后残留绑定。
+
+    @author 称霸幼儿园
+    """
+    snapshot = {
+        "providerKey": None,
+        "model": None,
+        "reasoningFormat": "none",
+        "reasoningPassthrough": "none",
+        "supportsVision": False,
+        "enabled": False,
+    }
+    statements = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/auth/login":
+            return httpx.Response(200, json={"code": "00000", "data": {"token": {"accessToken": "at", "refreshToken": "rt"}}})
+        if request.method == "GET" and request.url.path.endswith("logical/agent_main"):
+            return httpx.Response(200, json={"code": "00000", "data": snapshot})
+        if request.method == "DELETE":
+            return httpx.Response(200, json={"code": "00000", "data": None})
+        if request.method == "GET" and request.url.path.endswith("/model-providers"):
+            return httpx.Response(200, json={"code": "00000", "data": []})
+        return httpx.Response(200, json={"code": "00000", "data": None})
+
+    monkeypatch.setattr(realstack, "user_id_of", lambda container, username: 42)
+    monkeypatch.setattr(checks, "remove_container", lambda name: True)
+    monkeypatch.setattr(checks, "sql", lambda container, statement: statements.append(statement) or [])
+    gateway = _gateway(handler)
+    admin = realstack.Account("m168admabcd1234", "pw", "nick")
+
+    outcome = checks.restore(gateway, admin, snapshot, "m168-e2e-ab12", "container-x")
+
+    assert outcome["agentMainRestored"] is True
+    assert outcome["providerDeleted"] is True
+    assert any("provider_key=NULL" in statement and "model_name=NULL" in statement for statement in statements)
+    gateway.close()

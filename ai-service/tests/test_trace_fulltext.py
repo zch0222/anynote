@@ -6,6 +6,7 @@
 import json
 
 from core.config import HarnessRuntimeSettings
+from agents import load_agent
 from harness.action.plane import ToolExecutionError
 from harness.action.registry import ToolOutput, ToolRegistry, ToolSpec
 from harness.context.manifest import ManifestEntry
@@ -21,31 +22,27 @@ MANIFEST_ENTRY_KEYS = {
 
 
 def _agent_with_tools(tools: list[str]):
-    """构造带终止工具的 Agent 定义。
+    """构造带测试工具的 Agent 定义。
 
     :param tools: 可用工具名
     :return: Agent 定义
     """
-    from agents.minimal.agent import load_minimal_agent
-
     return AgentDefinition(
         **{
-            **load_minimal_agent().model_dump(),
+            **make_run().agent.model_dump(),
             "tools": tools,
-            "terminal_tool": "agent_finish",
+            "terminal_tool": None,
         }
     )
 
 
 def _finish(answer: str = "回答", call_id: str = "fin") -> ScriptStep:
-    """生成一个提交回答的模型轮。"""
-    return ScriptStep([
-        ModelChunk(
-            tool_calls=[ToolCall(call_id=call_id, name="agent_finish",
-                                 arguments={"outcome": "ANSWERED", "answer": answer})],
-            finish=True,
-        )
-    ])
+    """生成一个正文作答的模型轮。
+
+    :param answer: 回答正文
+    :param call_id: 保留的调用标识参数
+    """
+    return ScriptStep([ModelChunk(text_delta=answer, finish=True)])
 
 
 def _search_registry(content: str = "原始结果正文") -> ToolRegistry:
@@ -245,12 +242,12 @@ async def test_trace_verify_repair_hint_is_the_appended_hint():
         _finish("结论[1]", "f2"),
     ])
     run = make_run()
-    run.agent = _agent_with_tools(["kb_search"])
+    run.agent = load_agent("knowledge-retrieval").model_copy(update={"tools": ["kb_search"]})
     events = await collect_events(make_harness(model, _search_registry()), run)
     verify = [e for e in events if e.type == "trace.verify"]
     hint = verify[0].data["attributes"]["repairHint"]
     assert hint.startswith("上一次回答没有通过校验")
-    assert json.dumps(hint, ensure_ascii=False)[1:-1] in model.calls[2]["messages"][0]["content"]
+    assert hint in model.calls[2]["messages"][-1]["content"]
     assert verify[0].data["attributes"]["answerBeforeRepair"] == "结论[9]"
 
 
@@ -270,8 +267,7 @@ async def test_trace_model_usage_is_per_turn():
             ScriptStep(
                 [
                     ModelChunk(
-                        tool_calls=[ToolCall(call_id="fin", name="agent_finish",
-                                             arguments={"outcome": "ANSWERED", "answer": "回答[1]"})],
+                        text_delta="回答[1]",
                         usage=TokenUsage(prompt_tokens=3, completion_tokens=2, total_tokens=5, known=True),
                         finish=True,
                     )

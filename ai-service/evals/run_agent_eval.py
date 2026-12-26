@@ -1569,7 +1569,7 @@ async def run_offline_case(
             key_to_ref=env.key_to_ref,
             iteration=iteration,
             attempt=attempt,
-            context_builder=ContextBuilder(model, token_counter),
+            context_builder=ContextBuilder(token_counter),
         )
     finally:
         env.clear_fresh_updates()

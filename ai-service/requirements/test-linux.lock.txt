@@ -156,6 +156,8 @@ regex==2026.11.9
     # via tiktoken
 requests==2.34.2
     # via tiktoken
+ruff==0.17.8
+    # via -r requirements/test.in
 shapely==2.2.0
     # via rapidocr-onnxruntime
 six==1.17.0

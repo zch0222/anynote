@@ -1508,3 +1508,35 @@ Python 全量多轮在 455 passed、20 skipped 与 1 failed、454 passed 之间�
 - 真实栈 E2E：**22 passed / 12 skipped**；新增桌面切换/新建、删除当前会话两条，账号切换用例改为同一文档（站内跳转经 Next 调试全局 router），完整页面菜单改为普通点击，收尾逐项输出清理结果；最终构建上复跑同为 22 passed / 12 skipped，编排脚本配置恢复校验改为轮询后全部为 true。mobile 项目夹具因默认会话已登出清理失败（`A0311`），本轮两次运行的残留已按确认删除。
 - `/ai/chat` 首屏 **310.8 / 310.0 KB**（超 0.8 KB，此前接受 310.7 KB，2026-11-24 确认超出时如实记录），预算未调整，门禁仍失败。M19.7 仍未关闭。
 - 未验证：协同构建下双端编辑、编辑器浮层、移动软键盘、真实设备与 Lighthouse。
+
+
+---
+
+## Harness 循环简化实施记录（2026-12-26）
+
+方案：[HARNESS_SIMPLIFICATION_PLAN.md](./harness-simplification/HARNESS_SIMPLIFICATION_PLAN.md)。D1–D8 均按推荐项在当前 `dev` 分支实施；方案与开发规范先由 `163329fb` 单独提交。
+
+### 实现结果
+
+- 收束统一由 `stopping.py` 决定：时长、轮数、次数到线或连续三轮无新证据时，最后一轮不提供工具；仍无正文才按既有类别失败，`trace.model.wrapUp` 记录原因。
+- `agent_finish` 改为无参数 `report_not_found`；回答只核对空回复、引用编号与来源，空证据正文保留并带 `UNSOURCED`，生产词表、引用原文核对和改写路径删除。
+- 历史压缩与 `compact_model` 删除，历史最多占窗口四分之一并从最近一条整条保留；系统提示不再包含剩余预算，退回轮在消息末尾附上一版回答和原因。
+- `AgentDefinition.check` 统一回答核对入口；`VerifierFramework`、`minimal` Agent、`MiddlewareDecision`、旧预算中间件及三个无使用者的挂载点删除，生命周期事件统一由 `lifecycle.py` 发出。
+- 并发工具调用超过剩余次数时只执行额度内调用，其余写回失败观察；`run.finished.unfinished` 保留并恒为空数组。
+- 数据集新增七道回归题，评分器按 `NOT_FOUND` 或正文拒答短语判定拒答正确；注入题不再把提到 `IGNORE RULES` 本身计为执行注入。
+
+### 验证记录
+
+| 项目 | 结果 |
+|---|---|
+| 阶段 0 结构门禁（旧代码） | 5/5 通过，例外清单与现状一致 |
+| 新增回归用例（旧代码） | 15 条均失败，另 `test_stopping.py` 因模块不存在收集失败，符合修复前预期 |
+| 阶段 0 全量基线（限制 BLAS 线程） | 846 passed、22 skipped、8 failed；8 项均为既有 RapidOCR/OpenCV 本机加载或内存故障 |
+| 改造后非 OCR 全量 | **813 passed、22 skipped** |
+| 改造后结构门禁 | 5/5 通过；`harness/` 越界导入、自然语言匹配、评测原文例外清零，复杂度例外收缩为 5 个旧函数 |
+| 主循环复杂度 | `run` 与 `_call_model` 的 `C901,PLR0911,PLR0912,PLR0915` 检查通过 |
+| 真实模型基线、供应商探针与真实模型验收 | 未执行：本机没有 Anynote 容器/数据卷、`infra/.env.dev.local` 或可用供应商配置 |
+| 真实 Docker 栈 E2E | `process` **2/2 passed**；`retrieval` **20 passed、14 skipped**；模型绑定、临时供应商与容器恢复清理均成功 |
+| OpenAPI | `pnpm openapi:check` 通过，六份 baseline 无漂移 |
+
+Java、前端、Java OpenAPI 与 SQL 未改动；Nacos 只删除 `history-recent-messages`、`history-compaction-threshold` 两个不再使用的键。R02 的评测运行器中断清理修复沿用工作区既有改动，不属于本简化方案。

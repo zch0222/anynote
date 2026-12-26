@@ -7,7 +7,7 @@ import time
 import uuid
 
 from harness.action.registry import ToolRegistry
-from harness.middleware import HarnessMiddleware, Hook, MiddlewareContext, MiddlewareDecision
+from harness.middleware import HarnessMiddleware, Hook, MiddlewareContext
 from harness.models import ActionStatus, RunContext
 from harness.view.events import (
     ModelTurnRecord,
@@ -67,13 +67,12 @@ class RunViewMiddleware(HarnessMiddleware):
         self.first_output: float | None = None
         self._pending: dict[str, list[str]] = {}
         self._last_sent: dict[str, float] = {}
-        self._open_blocks: dict[str, ReasoningBlock] = {}
+        self._open_blocks: dict[int, ReasoningBlock] = {}
 
-    async def handle(self, context: MiddlewareContext) -> MiddlewareDecision:
+    async def handle(self, context: MiddlewareContext) -> None:
         """维护过程记录并发布用户视图事件。
 
         :param context: 中间件输入
-        :return: 始终放行
         """
         run = context.run
         if context.hook == Hook.BEFORE_RUN:
@@ -106,23 +105,23 @@ class RunViewMiddleware(HarnessMiddleware):
                     continue
                 self._finish_record(run, record, observation)
                 await self._emit_tool_finished(record)
-        return MiddlewareDecision()
 
-    async def note_reasoning(self, run: RunContext, block: ReasoningBlock, delta: str) -> None:
-        """记录思考增量，缓冲达到字数或时间阈值时把整段缓冲作为一条增量发出。
+    async def note_reasoning(self, run: RunContext, delta: str) -> None:
+        """记录思考增量，缓冲达到字数或时间阈值时发出。
 
         :param run: 当前运行
-        :param block: 所属思考块
         :param delta: 思考增量
         """
         now = _now()
         self.note_output(run.model_turns, now)
         record = self._turn(run.model_turns)
+        block = self._open_blocks.get(run.model_turns)
+        if block is None:
+            block = ReasoningBlock(block_id=uuid.uuid4().hex[:16], turn=run.model_turns)
+            self._open_blocks[run.model_turns] = block
+            self._last_sent[block.block_id] = now
         if record is not None and block not in record.reasoning_blocks:
             record.reasoning_blocks.append(block)
-        if block.block_id not in self._open_blocks:
-            self._open_blocks[block.block_id] = block
-            self._last_sent[block.block_id] = now
         block.append(delta, now)
         pending = self._pending.setdefault(block.block_id, [])
         pending.append(delta)
@@ -133,16 +132,19 @@ class RunViewMiddleware(HarnessMiddleware):
         if due:
             await self._flush_block(block.block_id, now)
 
-    async def finish_reasoning_block(self, block: ReasoningBlock, status: str = "done") -> None:
-        """发完该块的待发缓冲后结束思考块。
+    async def finish_reasoning(self, turn: int, status: str = "done") -> None:
+        """发完该轮待发缓冲并结束当前思考块。
 
-        :param block: 思考块
+        :param turn: 模型轮次
         :param status: done 或 interrupted
         """
+        block = self._open_blocks.get(turn)
+        if block is None:
+            return
         now = _now()
         await self._flush_block(block.block_id, now)
         block.close(now, status)
-        self._open_blocks.pop(block.block_id, None)
+        self._open_blocks.pop(turn, None)
         self._last_sent.pop(block.block_id, None)
         await self._events.emit("reasoning.finished", {
             "id": block.block_id,
@@ -157,6 +159,18 @@ class RunViewMiddleware(HarnessMiddleware):
         """
         await self._flush_all(_now())
         await self._events.emit("model.retry", {"id": uuid.uuid4().hex[:16], "attempt": attempt})
+
+    async def retry(self, turn: int, attempt: int, interrupted: bool) -> None:
+        """记录模型重试并收尾被中断的思考块。
+
+        :param turn: 模型轮次
+        :param attempt: 即将开始的尝试序号
+        :param interrupted: 上一次尝试的思考是否被中断
+        """
+        self.record_attempt(turn, attempt)
+        if interrupted:
+            await self.finish_reasoning(turn, "interrupted")
+            await self.mark_retry(attempt)
 
     def record_attempt(self, turn: int, attempt: int) -> None:
         """记录模型轮的尝试次数。

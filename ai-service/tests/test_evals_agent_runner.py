@@ -75,8 +75,8 @@ def _text(content: str, reasoning: str | None = None) -> ScriptStep:
 
 
 def _not_found() -> ScriptStep:
-    """构造 NOT_FOUND 终态工具调用步骤。"""
-    return _tool("finish-nf", "agent_finish", {"outcome": "NOT_FOUND", "citations": []})
+    """构造无参数 report_not_found 终态工具调用步骤。"""
+    return _tool("finish-nf", "report_not_found", {})
 
 
 def _fast_renderer(data: bytes, page_numbers: list[int], **_options):

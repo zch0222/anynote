@@ -14,11 +14,11 @@ from clients.file import FileClient
 from clients.knowledge import KnowledgeClient
 from clients.model_provider import ModelProviderClient
 from core.config import RuntimeConfigStore, Settings
-from core.errors import RUN_CANCELLED_MESSAGE, RUN_NOT_FOUND_MESSAGE, ApiError
+from core.errors import RUN_NOT_FOUND_MESSAGE, ApiError
 from harness.events import EventBus
 from harness.action.registry import ToolRegistry
 from harness.loop import Harness
-from harness.models import RunContext, RunOutcome, RunRequest, RunState
+from harness.models import RunContext, RunRequest, RunState
 from models.base import ChatModel
 from retrieval.index_reader import KnowledgeIndexReader
 from retrieval.search import HybridSearcher
@@ -92,9 +92,7 @@ class RunManager:
         self._purge_finished()
         if request.run_id in self._sessions:
             raise ApiError(400, "A0160", "请求参数错误")
-        if request.agent == "knowledge-retrieval" and (
-            self._retrieval_store is None or not self._middlewares
-        ):
+        if self._retrieval_store is None or not self._middlewares:
             raise ApiError(503, "A0503", "服务暂时不可用，请稍后重试")
         snapshot = await self._providers.snapshot()
         settings_snapshot = self._config_store.get()
@@ -167,27 +165,6 @@ class RunManager:
     async def _execute(self, session: RunSession) -> None:
         try:
             await self._harness.run(session.context, session.events)
-        except asyncio.CancelledError:
-            session.context.state = RunState.CANCELLED
-            session.context.outcome = RunOutcome.CANCELLED
-            await session.events.emit(
-                "error",
-                {"category": "CANCELLED", "retryable": False, "message": RUN_CANCELLED_MESSAGE},
-            )
-            await session.events.emit(
-                "run.finished",
-                {
-                    "state": RunState.CANCELLED.value,
-                    "outcome": RunOutcome.CANCELLED.value,
-                    "evidence": [],
-                    "answerNotices": [],
-                    "unfinished": [],
-                    "visualDispatches": [
-                        item.model_dump(mode="json", by_alias=True)
-                        for item in session.context.visual_dispatches
-                    ],
-                },
-            )
         finally:
             session.finished_at = time.monotonic()
             await session.events.close()

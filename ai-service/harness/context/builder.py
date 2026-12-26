@@ -13,19 +13,16 @@ from typing import Any, Protocol
 import tiktoken
 
 from harness.action.preview import structured_preview
-from harness.budget import FORCE_FINISH_HINT
-from harness.context.compaction import HistoryCompactor
 from harness.context.manifest import ContextManifest, ManifestEntry
 from harness.context.policy import EVIDENCE_BEGIN, EVIDENCE_END, PLATFORM_RULES
 from harness.models import (
     ChatMessage,
     RunContext,
-    TokenUsage,
     ToolExchange,
     VisualAttachment,
     VisualDispatchRecord,
 )
-from models.base import ChatModel
+from harness.verdict import Revision
 from models.catalog import ModelConfigurationError
 
 
@@ -62,7 +59,6 @@ class CompiledContext:
     manifest: ContextManifest
     token_count: int
     tools: list[dict[str, Any]]
-    additional_usage: TokenUsage
     visual_dispatch: VisualDispatchRecord | None = None
 
 
@@ -91,103 +87,49 @@ class _CompiledExchanges:
 
 
 class ContextBuilder:
-    """按固定优先级收集、压缩并编译模型输入。
+    """按固定优先级收集并编译模型输入。
 
     @author 称霸幼儿园
     """
 
-    def __init__(self, model: ChatModel, token_counter: TokenCounter | None = None):
+    def __init__(self, token_counter: TokenCounter | None = None):
         self._counter = token_counter or TiktokenCounter()
-        self._compactor = HistoryCompactor(model)
 
     async def build(
         self,
         run: RunContext,
         tools: list[dict[str, Any]],
+        notes: list[str] | None = None,
+        revision: Revision | None = None,
     ) -> CompiledContext:
         """构建本轮模型输入与清单。
 
         :param run: 当前运行
         :param tools: 本轮工具定义
+        :param notes: 位于消息末尾的状态提示
+        :param revision: 上一版回答与退回原因
         :return: 编译后的上下文
         """
         visual_attachments, visual_dispatch = self._current_visuals(run)
         visual_tokens = sum(item.meta.estimated_tokens for item in visual_attachments)
-        additional_usage = TokenUsage()
         history = list(run.history) if run.agent.context_policy.get("history_enabled", True) else []
-        if len(history) > run.runtime.history_compaction_threshold:
-            split = len(history) - run.runtime.history_recent_messages
-            summary, additional_usage = await self._compactor.compact(run, history[:split])
-            history = [summary, *history[split:]]
-            run.history = list(history)
-        active_hints = list(run.budget_hints)
-        if run.force_finish:
-            active_hints.append(FORCE_FINISH_HINT)
-        active_hints.extend(run.hints)
-        run.last_hints = list(active_hints)
-        run.hints.clear()
-        high = self._fixed_layers(run, tools, active_hints)
         history_layers = [self._history_layer(index, item) for index, item in enumerate(history)]
-        high.append(
-            _Layer(
-                scope="run",
-                source_type="question",
-                source_id=f"{run.run_id}:input",
-                content=run.request.input,
-                trust_level="USER_INPUT",
-                version="1",
-                selected_reason="本轮输入",
-            )
-        )
+        trailing = self._trailing_messages(notes or [], revision)
+        high = [*self._fixed_layers(run, tools), self._question_layer(run)]
         fixed_tokens = sum(
-            self._counter.count(
-                item.referenced_content if item.referenced_content is not None else item.content
-            )
+            self._counter.count(item.referenced_content if item.referenced_content is not None else item.content)
             for item in high
         )
-        remaining = max(0, run.runtime.context_tokens - fixed_tokens - visual_tokens)
-        initial_exchange_budget = remaining // 2
-        initial_exchanges = self._exchange_messages(run.tool_exchanges, initial_exchange_budget)
-        exchanges = initial_exchanges
-        history_budget = max(0, remaining - initial_exchanges.used)
-        selected_history = self._fit_layers(history_layers, history_budget, reverse=True)
-        history_used = sum(self._counter.count(item.content) for item in selected_history)
-        if initial_exchanges.degraded and remaining - initial_exchanges.used - history_used > 0:
-            exchanges = self._exchange_messages(run.tool_exchanges, max(0, remaining - history_used))
-        selected_history.reverse()
+        trailing_tokens = sum(self._counter.count(str(item["content"])) for item in trailing)
+        remaining = max(0, run.runtime.context_tokens - fixed_tokens - visual_tokens - trailing_tokens)
+        initial_exchanges, exchanges, selected_history = self._select_layers(run, history_layers, remaining)
         visual_text = self._visual_text(visual_attachments) if visual_attachments else None
-        messages = self._compile_messages(high, selected_history)
-        messages.extend(exchanges.messages)
-        token_count = self._count_message_tokens(messages, tools, visual_text, visual_tokens)
-        if token_count > run.runtime.context_tokens and exchanges is not initial_exchanges:
-            initial_messages = self._compile_messages(high, selected_history)
-            initial_messages.extend(initial_exchanges.messages)
-            initial_token_count = self._count_message_tokens(initial_messages, tools, visual_text, visual_tokens)
-            if initial_token_count <= run.runtime.context_tokens:
-                while token_count > run.runtime.context_tokens and exchanges.used > initial_exchanges.used:
-                    next_budget = exchanges.used - (token_count - run.runtime.context_tokens)
-                    if next_budget <= initial_exchanges.used:
-                        break
-                    exchanges = self._exchange_messages(run.tool_exchanges, max(0, next_budget))
-                    messages = self._compile_messages(high, selected_history)
-                    messages.extend(exchanges.messages)
-                    token_count = self._count_message_tokens(messages, tools, visual_text, visual_tokens)
-                if token_count > run.runtime.context_tokens or exchanges.used <= initial_exchanges.used:
-                    exchanges = initial_exchanges
-                    messages = initial_messages
-                    token_count = initial_token_count
+        exchanges, selected_history, messages, token_count = self._fit_envelope(
+            run, high, selected_history, initial_exchanges, exchanges, trailing, tools, visual_text, visual_tokens
+        )
         if visual_attachments:
-            content_parts: list[dict[str, Any]] = [{"type": "text", "text": visual_text}]
-            content_parts.extend(
-                {
-                    "type": "image_url",
-                    "image_url": {
-                        "url": f"data:{item.meta.media_type};base64,{base64.b64encode(item.data).decode('ascii')}",
-                    },
-                }
-                for item in visual_attachments
-            )
-            messages.append({"role": "user", "content": content_parts})
+            messages.append(self._visual_message(visual_attachments, visual_text))
+        messages.extend(trailing)
         selected = [*high, *selected_history, *exchanges.layers]
         manifest = ContextManifest(
             run_id=run.run_id,
@@ -198,7 +140,117 @@ class ContextBuilder:
             ],
             token_count=token_count,
         )
-        return CompiledContext(messages, manifest, token_count, tools, additional_usage, visual_dispatch)
+        return CompiledContext(messages, manifest, token_count, tools, visual_dispatch)
+
+    def _select_layers(
+        self,
+        run: RunContext,
+        history_layers: list[_Layer],
+        remaining: int,
+    ) -> tuple[_CompiledExchanges, _CompiledExchanges, list[_Layer]]:
+        """在工具交换与最近整条规定历史之间分配可用窗口。"""
+        initial = self._exchange_messages(run.tool_exchanges, remaining // 2)
+        history_budget = min(max(0, remaining - initial.used), run.runtime.context_tokens // 4)
+        selected_history = self._fit_history(history_layers, history_budget)
+        history_used = sum(self._counter.count(item.content) for item in selected_history)
+        exchanges = initial
+        if initial.degraded and remaining - initial.used - history_used > 0:
+            exchanges = self._exchange_messages(run.tool_exchanges, max(0, remaining - history_used))
+        return initial, exchanges, selected_history
+
+    def _fit_envelope(
+        self,
+        run: RunContext,
+        high: list[_Layer],
+        history: list[_Layer],
+        initial: _CompiledExchanges,
+        exchanges: _CompiledExchanges,
+        trailing: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        visual_text: str | None,
+        visual_tokens: int,
+    ) -> tuple[_CompiledExchanges, list[_Layer], list[dict[str, Any]], int]:
+        """按完整消息信封继续收缩工具交换，再省略最早历史。"""
+        while True:
+            messages = self._compile_messages(high, history)
+            messages.extend(exchanges.messages)
+            token_count = self._count_message_tokens([*messages, *trailing], tools, visual_text, visual_tokens)
+            overflow = token_count - run.runtime.context_tokens
+            if overflow > 0 and exchanges is not initial:
+                initial_messages = self._compile_messages(high, history)
+                initial_messages.extend(initial.messages)
+                initial_count = self._count_message_tokens(
+                    [*initial_messages, *trailing], tools, visual_text, visual_tokens
+                )
+                if initial_count <= run.runtime.context_tokens:
+                    return initial, history, initial_messages, initial_count
+                exchanges = initial
+                continue
+            if overflow <= 0:
+                return exchanges, history, messages, token_count
+            if exchanges.messages:
+                reduced = self._exchange_messages(run.tool_exchanges, max(0, exchanges.used - overflow))
+                if reduced.used < exchanges.used or len(reduced.messages) < len(exchanges.messages):
+                    exchanges = reduced
+                    continue
+            if history:
+                history = history[1:]
+                continue
+            return exchanges, history, messages, token_count
+
+    def _fit_history(self, layers: list[_Layer], budget: int) -> list[_Layer]:
+        """从最近一条开始按预算保留连续且完整的历史消息。"""
+        selected = []
+        remaining = budget
+        for layer in reversed(layers):
+            tokens = self._counter.count(layer.content)
+            if tokens > remaining:
+                break
+            selected.append(layer)
+            remaining -= tokens
+        selected.reverse()
+        return selected
+
+    @staticmethod
+    def _question_layer(run: RunContext) -> _Layer:
+        """构造本轮用户问题层。"""
+        return _Layer(
+            scope="run",
+            source_type="question",
+            source_id=f"{run.run_id}:input",
+            content=run.request.input,
+            trust_level="USER_INPUT",
+            version="1",
+            selected_reason="本轮输入",
+        )
+
+    @staticmethod
+    def _trailing_messages(notes: list[str], revision: Revision | None) -> list[dict[str, Any]]:
+        """把上一版回答与退回原因或状态提示排到消息末尾。"""
+        messages = []
+        if revision is not None and revision.answer:
+            messages.append({"role": "assistant", "content": revision.answer})
+        reasons = [*notes]
+        if revision is not None:
+            reasons.append(revision.problem)
+        if reasons:
+            messages.append({"role": "user", "content": "\n".join(reasons)})
+        return messages
+
+    @staticmethod
+    def _visual_message(attachments: list[VisualAttachment], visual_text: str | None) -> dict[str, Any]:
+        """构造包含临时页面图像的用户消息。"""
+        content_parts: list[dict[str, Any]] = [{"type": "text", "text": visual_text}]
+        content_parts.extend(
+            {
+                "type": "image_url",
+                "image_url": {
+                    "url": f"data:{item.meta.media_type};base64,{base64.b64encode(item.data).decode('ascii')}",
+                },
+            }
+            for item in attachments
+        )
+        return {"role": "user", "content": content_parts}
 
     def _current_visuals(
         self,
@@ -276,15 +328,11 @@ class ContextBuilder:
         self,
         run: RunContext,
         tools: list[dict[str, Any]],
-        active_hints: list[str],
     ) -> list[_Layer]:
         runtime = {
             "date": datetime.now(UTC).date().isoformat(),
             "scope": run.request.scope.model_dump(by_alias=True) if run.request.scope else None,
             "contextPolicy": run.agent.context_policy,
-            "modelTurnsRemaining": max(0, run.runtime.model_turns - run.model_turns),
-            "toolCallsRemaining": max(0, run.runtime.tool_calls - run.tool_calls),
-            "hints": active_hints,
         }
         return [
             _Layer("platform", "platform", "platform-rules", PLATFORM_RULES, "PLATFORM", "1", "平台规则"),
@@ -322,7 +370,7 @@ class ContextBuilder:
             trust_level="USER_INPUT",
             version="1",
             selected_reason="会话历史",
-            transform="SUMMARY" if message.summary else "ORIGINAL",
+            transform="ORIGINAL",
         )
 
     @staticmethod
@@ -464,33 +512,6 @@ class ContextBuilder:
         degraded = any(transform == "TRUNCATED" for _call_id, _name, _content, transform in fitted)
         return _CompiledExchanges(messages, all_layers, used, degraded)
 
-    def _fit_layers(self, layers: list[_Layer], budget: int, reverse: bool = False) -> list[_Layer]:
-        selected = []
-        remaining = budget
-        ordered = reversed(layers) if reverse else layers
-        for layer in ordered:
-            tokens = self._counter.count(layer.content)
-            if tokens <= remaining:
-                selected.append(layer)
-                remaining -= tokens
-                continue
-            if remaining <= 0:
-                continue
-            content = self._truncate(layer.content, remaining)
-            if not content:
-                continue
-            selected.append(
-                _Layer(
-                    **{
-                        **layer.__dict__,
-                        "content": content,
-                        "transform": "TRUNCATED",
-                    }
-                )
-            )
-            break
-        return selected
-
     def _fit_tool_result(self, content: str, budget: int, reference: str = "") -> str:
         """按转义包装后的最终表示适配工具结果与完整结果引用。
 
@@ -515,6 +536,12 @@ class ContextBuilder:
             fitted = preview + reference
             if final_measure(fitted) <= budget:
                 return fitted
+        try:
+            json.loads(content)
+        except (TypeError, ValueError):
+            pass
+        else:
+            return full
         low, high = 0, len(full)
         while low < high:
             middle = (low + high + 1) // 2
@@ -523,18 +550,6 @@ class ContextBuilder:
             else:
                 high = middle - 1
         return full[:low]
-
-    def _truncate(self, content: str, budget: int) -> str:
-        if self._counter.count(content) <= budget:
-            return content
-        low, high = 0, len(content)
-        while low < high:
-            middle = (low + high + 1) // 2
-            if self._counter.count(content[:middle]) <= budget:
-                low = middle
-            else:
-                high = middle - 1
-        return content[:low]
 
     def _count_message_tokens(
         self,

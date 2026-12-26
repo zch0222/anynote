@@ -1,10 +1,11 @@
 # Agent 循环简化方案与验收标准
 
 > 文档版本：v1.0 | 创建：2026-12-26
-> 状态：**草案，待拍板**。本文只写方案，没有改任何代码
+> 状态：**已按推荐项实施，离线与脚本化真实栈验收通过；真实模型验收受本机环境限制**
 > 代码基线：`dev` @ `a22bbb0d`，加工作区里未提交的 R01、R02 修复
 > 范围：`ai-service/harness/`、`ai-service/agents/`，以及 `ai-service/evals/` 里的评分口径和题目；Nacos 只删两个不再使用的键。**不改 Java、前端、OpenAPI、SQL**
 > 配套：[Harness 开发规范](../harness-dev-guide/HARNESS_DEV_GUIDE.md)，防止简化之后再堆回去
+> 实施与验证记录：[AI_MILESTONES.md](../AI_MILESTONES.md#harness-循环简化实施记录2026-12-26)
 
 ---
 

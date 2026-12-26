@@ -7,10 +7,8 @@ import json
 
 from harness.action.plane import FatalActionError
 from harness.action.registry import ToolOutput, ToolRegistry, ToolSpec
-from harness.budget import BudgetMiddleware
 from harness.context.builder import ContextBuilder, TiktokenCounter
 from harness.context.policy import EVIDENCE_BEGIN, EVIDENCE_END
-from harness.middleware import DecisionType, Hook, MiddlewareContext
 from harness.models import (
     ActionStatus,
     ChatMessage,
@@ -89,10 +87,6 @@ def _assert_exchange_layer_budget(run, result) -> None:
 
 async def _assert_context_within_budget(run, result) -> None:
     assert result.token_count <= run.runtime.context_tokens
-    decision = await BudgetMiddleware().handle(
-        MiddlewareContext(run=run, hook=Hook.AFTER_PREPARE, payload=result),
-    )
-    assert decision.type == DecisionType.ALLOW
     _assert_exchange_layer_budget(run, result)
 
 
@@ -100,7 +94,7 @@ async def test_builder_compiles_tool_calls_and_untrusted_tool_messages():
     """工具交互按 assistant tool_calls 与 tool 消息成对编入问题之后，tool 内容带不可信定界。"""
     run = make_run(tools=["search"])
     run.tool_exchanges = [_exchange("c1", "结果一")]
-    result = await ContextBuilder(ScriptedModel([]), CharacterCounter()).build(run, [])
+    result = await ContextBuilder(CharacterCounter()).build(run, [])
 
     assistant, tool = result.messages[-2], result.messages[-1]
     assert result.messages[-3]["content"] == "测试问题"
@@ -118,7 +112,7 @@ async def test_builder_truncates_oldest_tool_results_but_keeps_pairs():
     run = make_run(tools=["search"])
     run.runtime.context_tokens = 1024
     run.tool_exchanges = [_exchange("c1", "旧" * 3000), _exchange("c2", "新" * 50)]
-    result = await ContextBuilder(ScriptedModel([]), CharacterCounter()).build(run, [])
+    result = await ContextBuilder(CharacterCounter()).build(run, [])
 
     tool_messages = [message for message in result.messages if message["role"] == "tool"]
     assert [message["tool_call_id"] for message in tool_messages] == ["c1", "c2"]
@@ -136,7 +130,7 @@ async def test_builder_shrinks_oldest_json_result_by_whole_rows_and_keeps_count(
     run = make_run(tools=["search"])
     run.runtime.context_tokens = 1024
     run.tool_exchanges = [_exchange("c1", listing), _exchange("c2", "新" * 50)]
-    result = await ContextBuilder(ScriptedModel([]), CharacterCounter()).build(run, [])
+    result = await ContextBuilder(CharacterCounter()).build(run, [])
 
     first = next(message for message in result.messages if message.get("tool_call_id") == "c1")["content"]
     payload = json.loads(first[len(EVIDENCE_BEGIN) + 1 : -len(EVIDENCE_END) - 1])
@@ -154,7 +148,7 @@ async def test_builder_serializes_run_scope_in_runtime_layer():
     """运行提示里的检索范围以 camelCase 序列化。"""
     run = make_run()
     run.request.scope = RunScope(knowledgeBaseIds=[3])
-    result = await ContextBuilder(ScriptedModel([]), CharacterCounter()).build(run, [])
+    result = await ContextBuilder(CharacterCounter()).build(run, [])
     assert '"knowledgeBaseIds": [3]' in result.messages[0]["content"]
 
 
@@ -162,7 +156,7 @@ def _check_document_fit_scan(counter, budgets) -> None:
     source = _document("字" * 1990)
     raw = _dumps(source)
     minimum = _dumps(_minimum_document(source))
-    builder = ContextBuilder(ScriptedModel([]), counter)
+    builder = ContextBuilder(counter)
     checked = []
     failures = []
     for budget in budgets:
@@ -203,7 +197,7 @@ def test_fit_tool_result_measures_reference_and_final_wrapper():
     reference = "\n完整结果引用: result:full"
     minimum = _dumps(_minimum_document(source)) + reference
     budget = len(_wrap(minimum)) + 5
-    builder = ContextBuilder(ScriptedModel([]), CharacterCounter())
+    builder = ContextBuilder(CharacterCounter())
 
     fitted = builder._fit_tool_result(_dumps(source), budget, reference=reference)
 
@@ -225,7 +219,7 @@ async def test_empty_history_returns_all_unused_budget_to_tool_exchanges():
         for call_id, source in sources.items()
     ]
 
-    result = await ContextBuilder(ScriptedModel([]), CharacterCounter()).build(run, [])
+    result = await ContextBuilder(CharacterCounter()).build(run, [])
 
     tool_messages = [message for message in result.messages if message["role"] == "tool"]
     assert [message["tool_call_id"] for message in tool_messages] == list(sources)
@@ -254,7 +248,7 @@ async def test_short_history_returns_its_unused_budget_and_keeps_manifest_consis
         for call_id, source in sources.items()
     ]
 
-    result = await ContextBuilder(ScriptedModel([]), CharacterCounter()).build(run, [])
+    result = await ContextBuilder(CharacterCounter()).build(run, [])
 
     assert any(message["role"] == "user" and message["content"] == "user: 短历史" for message in result.messages)
     tool_messages = [message for message in result.messages if message["role"] == "tool"]
@@ -273,26 +267,30 @@ async def test_short_history_returns_its_unused_budget_and_keeps_manifest_consis
     await _assert_context_within_budget(run, result)
 
 
-async def test_long_history_uses_budget_left_by_short_tools():
-    """历史超过初始半额时可使用短工具未消耗的额度并完整保留。"""
+async def test_long_history_uses_quarter_window_and_short_tools_leave_budget():
+    """历史使用短工具留下的额度但不超窗口四分之一，最近消息完整保留。"""
     history = [ChatMessage(role="user", content=f"历史{index}" + "事" * 600) for index in range(7)]
     run = make_run(tools=["search"], history=history)
     run.runtime.context_tokens = 8000
     run.tool_exchanges = [_exchange("c1", "短结果")]
 
-    result = await ContextBuilder(ScriptedModel([]), CharacterCounter()).build(run, [])
+    result = await ContextBuilder(CharacterCounter()).build(run, [])
 
     history_messages = [
-        message for message in result.messages
+        message["content"] for message in result.messages
         if message["role"] == "user" and message["content"].startswith("user: 历史")
     ]
-    assert len(history_messages) == 7
+    assert len(history_messages) == 3
+    assert [message[:9] for message in history_messages] == [
+        "user: 历史4", "user: 历史5", "user: 历史6",
+    ]
+    assert all(message.endswith("事" * 600) for message in history_messages)
     assert _wrap("短结果") in [message["content"] for message in result.messages if message["role"] == "tool"]
     await _assert_context_within_budget(run, result)
 
 
 async def test_long_history_and_tools_keep_pairs_layer_budget_and_final_gate():
-    """双侧饱和时保持配对与层预算，完整消息信封超额由既有门禁拒绝。"""
+    """双侧饱和时保持配对、层预算与完整消息窗口。"""
     history = [ChatMessage(role="user", content=f"历史{index}" + "事" * 500) for index in range(8)]
     run = make_run(tools=["search"], history=history)
     run.runtime.context_tokens = 6000
@@ -301,7 +299,7 @@ async def test_long_history_and_tools_keep_pairs_layer_budget_and_final_gate():
         for index in range(1, 5)
     ]
 
-    result = await ContextBuilder(ScriptedModel([]), CharacterCounter()).build(run, [])
+    result = await ContextBuilder(CharacterCounter()).build(run, [])
 
     assistants = [message for message in result.messages if message["role"] == "assistant"]
     tools = [message for message in result.messages if message["role"] == "tool"]
@@ -312,17 +310,12 @@ async def test_long_history_and_tools_keep_pairs_layer_budget_and_final_gate():
     assert len(expected_ids) == len(set(expected_ids))
     assert all(message.get("reasoning_content") for message in assistants)
     _assert_exchange_layer_budget(run, result)
-    assert result.token_count > run.runtime.context_tokens
-    decision = await BudgetMiddleware().handle(
-        MiddlewareContext(run=run, hook=Hook.AFTER_PREPARE, payload=result),
-    )
-    assert decision.type == DecisionType.SHORT_CIRCUIT
-    assert decision.error_category == "BUDGET_CONTEXT_TOKENS"
+    assert result.token_count <= run.runtime.context_tokens
 
 
 def test_exchange_drops_oldest_complete_pair_when_minimum_layers_exceed_budget():
     """不可压缩层超预算时省略最早完整交换，最新交换仍完整且总量不超限。"""
-    builder = ContextBuilder(ScriptedModel([]), CharacterCounter())
+    builder = ContextBuilder(CharacterCounter())
     latest_call = json.dumps({"query": "q"}, ensure_ascii=False, sort_keys=True)
     budget = len(latest_call) + len(_wrap("最新"))
 
@@ -346,7 +339,7 @@ async def test_builder_escapes_forged_delimiters_without_changing_logical_json()
         evidence_id="E1", source_type="note", source_id="note:1", content=original,
     )])
 
-    result = await ContextBuilder(ScriptedModel([]), CharacterCounter()).build(run, [])
+    result = await ContextBuilder(CharacterCounter()).build(run, [])
 
     tool = next(message for message in result.messages if message["role"] == "tool")
     assert tool["content"].count(EVIDENCE_BEGIN) == 1
@@ -367,7 +360,7 @@ def test_fit_tool_result_accounts_for_delimiter_escape_expansion():
     plain_cost = len(_wrap(raw))
     escaped_cost = len(_wrap(raw, escape=True))
     budget = (plain_cost + escaped_cost) // 2
-    builder = ContextBuilder(ScriptedModel([]), CharacterCounter())
+    builder = ContextBuilder(CharacterCounter())
     assert len(_wrap(_dumps(_minimum_document(source)), escape=True)) <= budget < escaped_cost
 
     fitted = builder._fit_tool_result(raw, budget)
@@ -399,8 +392,8 @@ async def test_loop_records_exchange_feeds_it_back_and_emits_diagnostics_to_trac
 
     assert len(run.tool_exchanges) == 1
     second_messages = model.calls[1]["messages"]
-    assert second_messages[-1]["role"] == "tool"
-    assert "命中 1 条" in second_messages[-1]["content"]
+    tool_message = next(message for message in reversed(second_messages) if message["role"] == "tool")
+    assert "命中 1 条" in tool_message["content"]
     assert model.calls[1]["containsKnowledge"] is True
     trace = next(event for event in events if event.type == "trace.action")
     assert trace.data["attributes"]["actions"][0]["diagnostics"] == {"dropped": 0}
@@ -428,3 +421,32 @@ async def test_fatal_action_error_fails_run_with_category():
     error = next(event for event in events if event.type == "error")
     assert error.data == {"category": "KNOWLEDGE_ACCESS_UNAVAILABLE", "retryable": False,
                           "message": "服务暂时不可用，请稍后重试"}
+
+
+async def test_long_history_and_long_tool_exchanges_both_fit_window():
+    """长历史与连续长读取同时存在时完整请求仍不超过窗口。
+
+    @author 称霸幼儿园
+    """
+    history = [
+        ChatMessage(role="user" if index % 2 == 0 else "assistant", content=f"历史{index}：" + "事" * 400)
+        for index in range(60)
+    ]
+    run = make_run(tools=["search"], history=history)
+    run.tool_exchanges = [
+        _exchange(f"r{index}", _dumps(_document(f"第{index}段" + "字" * 1800)), reasoning=f"思考-{index}")
+        for index in range(1, 9)
+    ]
+
+    result = await ContextBuilder(CharacterCounter()).build(run, [])
+
+    assert result.token_count <= run.runtime.context_tokens
+    history_tokens = sum(
+        item.token_count for item in result.manifest.entries if item.source_type == "history"
+    )
+    assert history_tokens <= run.runtime.context_tokens // 4
+    assistants = [message for message in result.messages if message["role"] == "assistant"]
+    tools = [message for message in result.messages if message["role"] == "tool"]
+    assert [call["id"] for message in assistants for call in message["tool_calls"]] == [
+        message["tool_call_id"] for message in tools
+    ]

@@ -662,6 +662,21 @@ def run_checks(gateway: Gateway, control: ScriptedControl, state: dict, admin: A
     return results
 
 
+def clear_null_binding_fields(gateway: Gateway, snapshot: dict) -> None:
+    """清空空快照的供应商与模型字段，避免更新忽略 NULL 后残留旧绑定。
+
+    :param gateway: 真实栈客户端
+    :param snapshot: 恢复目标快照
+    """
+    assignments = []
+    if snapshot.get("providerKey") is None:
+        assignments.append("provider_key=NULL")
+    if snapshot.get("model") is None:
+        assignments.append("model_name=NULL")
+    if assignments:
+        sql(gateway.mysql_container, f"UPDATE a_logical_model SET {', '.join(assignments)} WHERE logical_name='agent_main';")
+
+
 def restore(gateway: Gateway, admin: Account, snapshot: dict, provider_key: str, container: str) -> dict:
     """恢复 agent_main 绑定、删除临时供应商并移除容器，逐步记录结果。
 
@@ -674,6 +689,7 @@ def restore(gateway: Gateway, admin: Account, snapshot: dict, provider_key: str,
         outcome["loginError"] = f"{type(error).__name__}: {str(error)[:200]}"
     try:
         gateway.call("PUT", "/api/ai/v1/admin/model-providers/logical/agent_main", admin.token, json=restore_body(snapshot))
+        clear_null_binding_fields(gateway, snapshot)
         current = gateway.call("GET", "/api/ai/v1/admin/model-providers/logical/agent_main", admin.token)
         outcome["agentMainRestored"] = binding_matches(current, snapshot)
     except Exception as error:  # noqa: BLE001 - 恢复失败也要继续清理

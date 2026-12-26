@@ -9,7 +9,7 @@ import time
 import uuid
 
 from harness.events import EventBus
-from harness.middleware import HarnessMiddleware, Hook, MiddlewareContext, MiddlewareDecision
+from harness.middleware import HarnessMiddleware, Hook, MiddlewareContext
 
 
 class TraceMiddleware(HarnessMiddleware):
@@ -28,11 +28,10 @@ class TraceMiddleware(HarnessMiddleware):
         self._view = view
         self._blobs: set[str] = set()
 
-    async def handle(self, context: MiddlewareContext) -> MiddlewareDecision:
+    async def handle(self, context: MiddlewareContext) -> None:
         """按挂载点生成 Trace。
 
         :param context: 中间件输入
-        :return: 始终放行
         """
         run = context.run
         if context.hook == Hook.BEFORE_MODEL:
@@ -73,7 +72,6 @@ class TraceMiddleware(HarnessMiddleware):
             if report.repair_hint is not None:
                 attributes["repairHint"] = report.repair_hint
             await self._events.emit("trace.verify", self._span(run.run_id, "result.verify", attributes))
-        return MiddlewareDecision()
 
     def _context_attributes(self, context: MiddlewareContext) -> dict:
         """构造上下文清单，各层原文以哈希为键写入 blobs，同一运行内每个哈希只写一次。

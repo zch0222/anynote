@@ -1477,3 +1477,27 @@ async def test_llm_judge_scorer_parses_json_handles_errors_and_summarizes_by_not
     assert report["judgeSummary"]["evaluatedCases"] == 2
     assert report["judgeSummary"]["errorCount"] == 1
     assert report["judgeSummary"]["unsupportedClaimRateByNotice"]["UNSOURCED"]["rate"] == 0.5
+
+
+def test_refusal_scoring_accepts_not_found_outcome_or_refusal_text():
+    """拒答题按 NOT_FOUND 结果或正文拒答短语计正确，普通正文不误计。
+
+    @author 称霸幼儿园
+    """
+    case = {"id": "refusal", "scenario": "no_answer", "expected_outcome": "NOT_FOUND"}
+    record = AgentRunRecord(
+        case_id="refusal",
+        scenario="no_answer",
+        persona="alice",
+        input="不存在的内容",
+        outcome="ANSWERED",
+        answer="无法从知识库回答这个问题。",
+    )
+
+    textual = score_case(case, record)
+    ordinary = score_case(case, replace(record, answer="这里有一个普通回答。"))
+    not_found = score_case(case, replace(record, outcome="NOT_FOUND", answer="没有未交任务。"))
+
+    assert textual.refusal_correct is True
+    assert ordinary.refusal_correct is False
+    assert not_found.refusal_correct is True

@@ -64,6 +64,8 @@ AI 相关模块（`services/ai`、`ai-service/` 以及连带的 Feign 契约与�
 | [AI_CHAT_SIDE_PANEL_PLAN.md](./AI_CHAT_SIDE_PANEL_PLAN.md) | **AI 对话右侧栏方案**（2026-11-22：S1–S8 已拍板；M19.1–M19.6 已实现；第二批补做桌面 Esc、焦点规则与刷新恢复（`6d341c3`）。2026-11-23 按评估报告修复账号隔离、移动返回守卫、完整页面守卫、持久化键与恢复校验、会话删除清理、移动可访问名称与注册表字段；2026-11-24 按第二轮评估修复会话切换/新建/删除的离开保护（含会话菜单点击无效）、删除会话的内存清理与账号切换 E2E，同批修复 PDF 页知识库下拉点击无效；单测 2317 passed / 3 failed（既有任务日期控件），真实栈 E2E 22 passed / 12 skipped；`/ai/chat` 首屏 310.8 / 310.0 KB（此前接受 310.7 KB，2026-11-24 确认超出时如实记录），门禁仍失败，M19.7 未关闭）：对话里的资源引用单击在右侧栏打开、可在新标签页打开完整页面；一期覆盖六类知识库实体，笔记可在侧栏编辑；多标签按会话持久化（只存标识、按用户隔离、登出清理）；移动端全屏覆盖层；标签类型注册表供后续功能扩展 |
 | [AI_CHAT_SIDE_PANEL_CODE_REVIEW.md](./AI_CHAT_SIDE_PANEL_CODE_REVIEW.md) | **AI 对话右侧栏实现质量评估报告**（2026-11-23）：72 / 100，列出高 3、中 4、低 4 共 11 项问题与收尾顺序；本轮已按该报告完成代码修复，门禁与真实环境验证结果见方案 §16 |
 | [AI_CHAT_SIDE_PANEL_CODE_REVIEW_ROUND_2.md](./AI_CHAT_SIDE_PANEL_CODE_REVIEW_ROUND_2.md) | **AI 对话右侧栏修复结果第二轮评估报告**（2026-11-24）：82 / 100，复核首轮 11 项并新增 R2-01（会话导航旁路守卫）、R2-02（删除后分区被写回）、R2-03（账号切换 E2E 未保留同一文档）；已于 2026-11-24 按该报告修复，验证结果见方案 §16 |
+| [harness-simplification/HARNESS_SIMPLIFICATION_PLAN.md](./harness-simplification/HARNESS_SIMPLIFICATION_PLAN.md) | **Agent 循环简化方案与验收标准**（2026-12-26 已按推荐项实施，真实模型验收受本机环境阻塞）：合并四套收尾机制，删除误伤规则、历史压缩、词表和无人使用的验证路径；结构门禁已进入默认 `pytest` |
+| [harness-dev-guide/HARNESS_DEV_GUIDE.md](./harness-dev-guide/HARNESS_DEV_GUIDE.md) | **Harness 开发规范**（2026-12-26）：遇到坏案例先从哪里改、新规则的准入条件、红线、复杂度上限、规则的修补与退出、自查清单与规则登记表 |
 | [索引完整性修复契约](../../.claude/openspec/changes/2026-11-15-indexing-integrity-repair.md) | **已确认契约**：写入/对账完整性、版本重建、向量开关、结构切分、水位和用户可见说明 |
 
 阅读顺序：本页 → AI_RESEARCH → AI_REFACTOR_PLAN → KNOWLEDGE_RETRIEVAL_PLAN → AI_MILESTONES。

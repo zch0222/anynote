@@ -4,7 +4,6 @@
 """
 
 import asyncio
-import json
 import time
 
 from pydantic import ValidationError
@@ -103,7 +102,6 @@ class ActionPlane:
                 status=ActionStatus.PARTIAL if output.partial else ActionStatus.SUCCESS,
                 content=output.content,
                 duration_ms=self._duration(started),
-                action_key=self._key(call),
                 evidence=output.evidence or [],
                 visuals=output.visuals or [],
                 diagnostics=output.diagnostics or {},
@@ -147,7 +145,6 @@ class ActionPlane:
             error_category=result.error_category,
             retryable=result.retryable,
             duration_ms=result.duration_ms,
-            action_key=result.action_key,
             evidence_ids=[item.evidence_id for item in result.evidence],
             visuals=[item.meta for item in result.visuals],
             diagnostics=result.diagnostics,
@@ -184,14 +181,4 @@ class ActionPlane:
             error_category=category,
             retryable=retryable,
             duration_ms=ActionPlane._duration(started),
-            action_key=ActionPlane._key(call),
-        )
-
-    @staticmethod
-    def _key(call: ToolCall) -> str:
-        return call.name + ":" + json.dumps(
-            call.arguments,
-            ensure_ascii=False,
-            sort_keys=True,
-            separators=(",", ":"),
         )

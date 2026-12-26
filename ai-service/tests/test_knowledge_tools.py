@@ -8,11 +8,11 @@ import json
 import pytest
 from elastic_transport import ConnectionError as TransportConnectionError
 
-from agents.knowledge_retrieval.agent import AgentFinishArgs, CitationQuote
-from agents.knowledge_retrieval.response import validate_answer
+from agents.knowledge_retrieval.response import check_answer
 from clients._internal import InternalServiceError
 from harness.action.plane import ActionPlane, FatalActionError
 from harness.models import ActionErrorCategory, ActionStatus, RunScope, ToolCall
+from harness.verdict import ModelReply
 from indexing.models import SCANNED_PDF_MESSAGE
 from models.openai_compatible import ModelServiceError
 from retrieval.models import (
@@ -357,35 +357,11 @@ async def test_read_reread_preserves_old_snapshot_and_validates_new_citation():
         ("E1", "旧版本：价格是 100 元"),
         ("E2", "新版本：价格是 200 元"),
     ]
-    valid = validate_answer(
-        AgentFinishArgs(
-            outcome="ANSWERED", answer="新价格[2]",
-            citations=[CitationQuote(index=2, quote="价格是 200 元")],
-        ),
-        run.workspace.evidence,
-        None,
-        tool_calls=3,
-    )
+    valid = check_answer(run, ModelReply(text="新价格[2]"))
     assert valid.issues == []
-    invalid = validate_answer(
-        AgentFinishArgs(
-            outcome="ANSWERED", answer="旧编号新正文[1]",
-            citations=[CitationQuote(index=1, quote="价格是 200 元")],
-        ),
-        run.workspace.evidence,
-        None,
-        tool_calls=3,
-    )
+    invalid = check_answer(run, ModelReply(text="不存在编号[3]"))
     assert "INVALID_CITATION" in [issue.code for issue in invalid.issues]
-    old = validate_answer(
-        AgentFinishArgs(
-            outcome="ANSWERED", answer="旧价格[1]",
-            citations=[CitationQuote(index=1, quote="价格是 100 元")],
-        ),
-        run.workspace.evidence,
-        None,
-        tool_calls=3,
-    )
+    old = check_answer(run, ModelReply(text="旧价格[1]"))
     assert old.issues == []
 
 

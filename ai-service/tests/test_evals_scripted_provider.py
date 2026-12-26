@@ -13,6 +13,7 @@ from evals.scripted_provider import (
     PROCESS_SEARCH_QUERY,
     ScriptedState,
     parse_prompt,
+    prompt_from_messages,
     resume_offset,
     serve,
 )
@@ -56,7 +57,7 @@ def _collect(frames: list[dict]) -> tuple[dict | None, str, str]:
 
 
 def _play(client: httpx.Client, question: str, tool_result, max_turns: int = 6) -> list[dict]:
-    """按 Harness 的消息格式逐轮请求脚本化模型，直到某轮没有工具调用或调用了 agent_finish。"""
+    """按 Harness 的消息格式逐轮请求脚本化模型，直到某轮没有工具调用或调用了 report_not_found。"""
     messages: list[dict] = [
         {"role": "system", "content": "系统提示"},
         {"role": "user", "content": question},
@@ -68,7 +69,7 @@ def _play(client: httpx.Client, question: str, tool_result, max_turns: int = 6) 
         assert "data: [DONE]" in response.text
         tool, text, reasoning = _collect(_frames(response))
         turns.append({"tool": tool, "text": text, "reasoning": reasoning})
-        if tool is None or tool["function"]["name"] == "agent_finish":
+        if tool is None or tool["function"]["name"] == "report_not_found":
             return turns
         messages.append(
             {
@@ -103,6 +104,22 @@ def test_parse_prompt_extracts_marker_and_params():
     assert parse_prompt("普通问题") is None
 
 
+def test_prompt_is_found_before_trailing_turn_note():
+    """末尾状态提示不遮挡本轮问题里的脚本标记。
+
+    @author 称霸幼儿园
+    """
+    messages = [
+        {"role": "user", "content": "M17PROCESS 本次可以检索几个知识库？"},
+        {"role": "user", "content": "上一轮没有新增证据，请更换方法或参数。"},
+    ]
+
+    prompt = prompt_from_messages(messages)
+
+    assert prompt is not None
+    assert prompt.marker == "M17PROCESS"
+
+
 def test_resume_offset_prefers_display_continuation_point():
     """展示续读点优先于源续读点，读完后不再给出续读位置。"""
     assert resume_offset({"contentTruncated": True, "contentNextOffset": 800, "truncated": True, "nextOffset": 2000}) == 800
@@ -132,7 +149,7 @@ def test_process_flow_lists_searches_then_answers_with_reasoning_passthrough(pro
 
 
 def test_search_flow_cites_first_evidence_or_reports_not_found(provider):
-    """检索脚本有证据时附逐字原文以已回答结束，无证据时以未找到结束；参数可限定查询词与知识库。"""
+    """检索脚本有证据时带引用正文作答，无证据时调用无参数未找到终态。"""
     client, _state = provider
     evidence = {"results": [{"evidenceId": "E1", "ref": "note:12", "content": "倒排索引将词项映射到文档。"}], "notices": []}
 
@@ -140,13 +157,12 @@ def test_search_flow_cites_first_evidence_or_reports_not_found(provider):
 
     assert _args(cited[0]) == {"query": "M167NOTECITATION", "mode": "keyword", "limit": 3}
     assert cited[1]["text"] == "本地测试回答：已找到支持本次问题的授权证据[1]。"
-    assert _name(cited[1]) == "agent_finish"
-    assert _args(cited[1]) == {"outcome": "ANSWERED", "citations": [{"index": 1, "quote": "倒排索引将词项映射到文档。"}]}
+    assert _name(cited[1]) is None
 
     absent = _play(client, "M167ABSENT 不存在的内容是什么？", lambda tool: {"results": [], "notices": []})
 
-    assert _name(absent[1]) == "agent_finish"
-    assert _args(absent[1]) == {"outcome": "NOT_FOUND", "citations": []}
+    assert _name(absent[1]) == "report_not_found"
+    assert _args(absent[1]) == {}
 
     scoped = _play(client, "M168SEARCH query=量子_火龙果 kb=952 limit=5 怎么饲养？", lambda tool: evidence)
 

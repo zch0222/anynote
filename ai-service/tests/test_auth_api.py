@@ -5,6 +5,7 @@
 
 import json
 import time
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
@@ -14,6 +15,8 @@ from core.config import Settings
 from harness.models import ModelChunk
 from models.catalog import ModelCatalogSnapshot
 from models.scripted import ScriptedModel, ScriptStep
+from retrieval.search import HybridSearcher
+from tests.knowledge_fakes import FakeIndexReader, FakeKnowledgeClient
 
 SECRET = "anynote-shared-test-vector-secret"
 
@@ -42,11 +45,16 @@ def signed_headers(token="user-token", timestamp=None):
 
 
 def client():
-    app = create_app(
-        settings(),
-        ScriptedModel([ScriptStep([ModelChunk(text_delta="完成", finish=True)])]),
-        FakeProviders(),
-    )
+    with (
+        patch("app.KnowledgeClient", return_value=FakeKnowledgeClient()),
+        patch("app.KnowledgeIndexReader", return_value=FakeIndexReader()),
+        patch("app.HybridSearcher", return_value=HybridSearcher(None)),
+    ):
+        app = create_app(
+            settings(),
+            ScriptedModel([ScriptStep([ModelChunk(text_delta="完成", finish=True)])]),
+            FakeProviders(),
+        )
     return TestClient(app, raise_server_exceptions=False)
 
 

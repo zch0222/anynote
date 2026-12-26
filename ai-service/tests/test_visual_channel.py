@@ -105,7 +105,7 @@ async def test_builder_attaches_latest_visuals_only_once_and_records_dispatch():
     run.model_snapshot = _vision_snapshot()
     _prepare_visual_run(run, _attachment())
     run.tool_exchanges = [run.tool_exchanges[0] if run.tool_exchanges else _exchange_from_observation(run)]
-    builder = ContextBuilder(ScriptedModel([]), CharacterCounter())
+    builder = ContextBuilder(CharacterCounter())
 
     first = await builder.build(run, [])
     run.visual_dispatches.append(first.visual_dispatch)

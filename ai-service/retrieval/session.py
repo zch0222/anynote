@@ -14,7 +14,7 @@ from core.config import HarnessRuntimeSettings
 from core.logger import get_logger
 from harness.action.plane import FatalActionError, ToolExecutionError
 from harness.action.policy import BoundAction
-from harness.middleware import HarnessMiddleware, Hook, MiddlewareContext, MiddlewareDecision
+from harness.middleware import HarnessMiddleware, Hook, MiddlewareContext
 from harness.models import ActionErrorCategory, ChatMessage, RunContext, RunScope, RunWorkspace
 from models.catalog import ModelCatalogSnapshot
 from retrieval.evidence import EvidenceRegistry
@@ -299,18 +299,12 @@ class RetrievalSessionMiddleware(HarnessMiddleware):
         self._store = store
         self._logger = get_logger(__name__)
 
-    async def handle(self, context: MiddlewareContext) -> MiddlewareDecision:
+    async def handle(self, context: MiddlewareContext) -> None:
         """准备权限范围并在运行结束时释放会话。
 
         :param context: 中间件输入
-        :return: 放行决定
         """
         run = context.run
-        if run.agent.name != "knowledge-retrieval":
-            if context.hook == Hook.AFTER_RUN:
-                self._store.release(run.run_id)
-            return MiddlewareDecision()
-
         if context.hook == Hook.BEFORE_RUN:
             session = self._store.for_run(run)
             await self._recheck_history(run, session)
@@ -323,7 +317,6 @@ class RetrievalSessionMiddleware(HarnessMiddleware):
             run.scope_knowledge_bases = {item.kb_id: item.name for item in scope.knowledge_bases if item.name}
         if context.hook == Hook.AFTER_RUN:
             self._store.release(context.run.run_id)
-        return MiddlewareDecision()
 
     async def _recheck_history(self, run: RunContext, session: RetrievalSession) -> None:
         """开跑前按当前权限复核历史回答所在运行的依赖清单（T2）。
