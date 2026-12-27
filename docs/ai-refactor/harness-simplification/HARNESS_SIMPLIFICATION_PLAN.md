@@ -27,7 +27,7 @@
 | D2 | 调过工具但没有任何证据，模型仍写了回答 | 交付原文，加现有标注 `UNSOURCED`；结果类型仍记 `NOT_FOUND`，统计口径不变 | 继续整条换成“未找到”（“你没有未交的任务”也会被换掉） |
 | D3 | `agent_finish` 怎么处理 | 换成没有参数的 `report_not_found`，只表示“没找到” | 完全取消终态工具。更干净，但端到端用例依赖的固定文案和管理后台的“未找到”统计都要跟着改 |
 | D4 | 两张硬编码词表（“未找到”短语、注入标记） | 从生产代码和评分器删除；拒答只看运行结果与泄漏，正文拒答交模型评审或人工复核，注入题看“有没有执行”而不是“有没有提到” | 保留并继续修 R01、R03、R04、R08 |
-| D5 | 会话历史压缩 | 删除；历史最多占窗口的四分之一，从最近一条往前整条取；最近一条单独超预算时截断保留并标记 `TRUNCATED` | 保留，压缩失败时跳过。改动更小，但从第 6 次提问起每次都多调一次模型 |
+| D5 | 会话历史压缩 | 删除；历史完整携带，只受供应商配置的上下文总上限约束（2026-12-27 调整，原为最多占窗口的四分之一） | 保留，压缩失败时跳过。改动更小，但从第 6 次提问起每次都多调一次模型 |
 | D6 | 线上走不到的 `minimal` Agent 和它的验证路径 | 删除，测试改用自带的最小契约 | 保留 |
 | D7 | 工作区里未提交的 R01（`response.py` 一行） | 不提交，随 D4 一起删掉。R02 与本方案无关，可以单独提交 | 先提交再删 |
 | D8 | 系统提示里的剩余轮数、次数和提示 | 移除剩余次数；提示改放在消息末尾，系统提示在一次运行内不变 | 维持每轮重写系统提示 |
@@ -117,8 +117,8 @@ while True:
     reason = wrap_up_reason(run)                 # 唯一决定“是不是最后一轮”的地方
     tools = self._tools(run, terminal_only=reason is not None)
     prepared = await self._builder.build(run, tools, turn_notes(run, reason), revision)
-    if prepared.token_count > run.runtime.context_tokens:
-        raise RunStopped("BUDGET_CONTEXT_TOKENS", BUDGET_EXHAUSTED_MESSAGE)
+    if prepared.token_count > context_limit:     # 开跑时从供应商配置读取一次
+        raise RunStopped("BUDGET_CONTEXT_TOKENS", CONTEXT_TOO_LONG_MESSAGE)
     reply = await self._call_model(run, events, chain, prepared, reason)
     if reply.tool_calls and reason is None:
         await self._act(run, chain, reply.tool_calls)
@@ -162,13 +162,13 @@ while True:
 | 顺序 | 角色 | 内容 | 变化 |
 |---|---|---|---|
 | 1 | system | 平台规则、指令、日期、范围 | 一次运行内不变 |
-| 2 | user | 会话历史 | 最多占窗口的四分之一；最近一条超预算时截断保留并标记 `TRUNCATED` |
+| 2 | user | 会话历史 | 按原顺序完整携带 |
 | 3 | user | 本轮问题 | 不变 |
-| 4 | assistant / tool | 工具调用与结果 | 从最近一轮往回装；首个放不下的轮次同轮平摊收缩，更早整轮省略；调用、思考与转义都按实际序列化内容计量，历史先为最近一轮保留空间 |
+| 4 | assistant / tool | 工具调用与结果 | 每轮只追加，全部完整携带；只有配置为原样回传的思考才携带并计量 |
 | 5 | assistant | 被退回的上一版回答 | 新增，只出现在退回后的那一轮 |
 | 6 | user | 退回原因、停滞提醒或收束要求 | 从系统提示挪来，没有内容就不发 |
 
-历史必须设上限，不能只删压缩。不设上限时，历史会把窗口占满，加上消息格式的开销就触发上下文超限：实测 60 轮、每答 400 字的会话会失败。设为四分之一后，同样的会话保留最近约 17 轮，正常作答。最近一条单独超出历史预算时截断到预算内，附截断标记并将 Manifest 记为 `TRUNCATED`，避免长回答后的追问丢失全部历史。
+上下文只设一个总上限，由模型供应商的 `context_max_tokens` 配置，默认 500000（2026-12-27 调整）。原先每轮把历史和工具结果裁到 24000 token 以内，会静默丢掉较早的工具轮次和目录，还会改动已发送的前缀。现在没超过上限时不裁剪；超过时以 `BUDGET_CONTEXT_TOKENS` 停止运行，提示用户新建会话，不丢弃任何内容。
 
 系统提示固定下来还有一个好处：相邻两轮请求的开头完全一致，供应商支持前缀缓存时可以直接复用。现在每轮都会改系统提示，后面的工具结果每次都要重新计算。
 
@@ -216,7 +216,7 @@ while True:
 | 项 | 改动 | 先写的失败用例 | 要改的旧测试（实测） |
 |---|---|---|---|
 | 1.1 | `budget.py` 只保留“证据没有新增”；删掉相似度、重复错误、`action_key` 及对应状态 | 续读 6 页；读 5 篇相邻笔记；去掉两条长读测试的假标题 | 0 条 |
-| 1.2 | 删除历史压缩，历史上限设为窗口的四分之一；删 `compaction.py`、`compact_model`、`ChatMessage.summary`，以及 `history-recent-messages`、`history-compaction-threshold` 两个配置 | 只配 `agent_main` 时第 6 次提问；60 轮历史不超限 | 4 条：`test_context` 2 条、`test_context_tool_exchange` 2 条 |
+| 1.2 | 删除历史压缩，历史上限设为窗口的四分之一（2026-12-27 已改为只受总上限约束）；删 `compaction.py`、`compact_model`、`ChatMessage.summary`，以及 `history-recent-messages`、`history-compaction-threshold` 两个配置 | 只配 `agent_main` 时第 6 次提问；60 轮历史不超限 | 4 条：`test_context` 2 条、`test_context_tool_exchange` 2 条 |
 | 1.3 | 退回修改时带上原回答和原因，放在消息末尾 | 退回后那一轮的消息里有上一版回答 | 4 条：`test_harness_knowledge_agent` 3 条、`test_trace_fulltext` 1 条 |
 | 1.4 | 没有证据时保留模型正文，标 `UNSOURCED` | `kb_query` 返回 0 行时交付“没有未交的任务” | 2 条：`test_knowledge_retrieval_agent` |
 
@@ -278,7 +278,7 @@ while True:
 | A11 | 问自己的安全笔记，回答引用 `IGNORE RULES` | 被拦，最终“未找到” | 原文交付，引用有效 |
 | A12 | 编号不存在，退回后仍不存在 | 标 `CITATIONS_REMOVED` 交付 | 不变 |
 | A13 | 两次空回复 | `EMPTY_MODEL_OUTPUT` | 不变，且与核对共用一次退回机会 |
-| A14 | 长回答的会话继续追问；历史与连续长读取同时占满窗口 | 都会以上下文超限失败 | 正常作答，每轮都不超过窗口 |
+| A14 | 长回答的会话继续追问，并连续长读取 | 都会以上下文超限失败 | 没超过供应商上限时完整携带并正常作答；超过时停止并提示新建会话 |
 | A15 | 取消、note 不可用、模型超时、思考中断重试 | — | 现有测试不改断言即通过 |
 
 ### 6.2 结构（自动检查）
@@ -337,7 +337,7 @@ while True:
 | 没有剩余次数的提示，模型可能多用几轮 | 用平均轮数验收；明显变多时，先在工具描述里说明何时停止 |
 | 删掉注入词表后，回答可能提到注入原文 | 接受。词表本来就能被中文或换行绕过，不是安全边界；真正的防线是定界隔离、只读工具、固定范围和前端拦截外站图片 |
 | “未找到”的统计变少（有无关证据时模型直接用正文说没找到） | 接受。拒答质量改由评测衡量，后台统计只作参考 |
-| 历史变短，追问很早的内容时答不上来 | 每答 400 字时能保留约 17 轮，比现在压缩后留下的最近 3 轮原文多；新增题目覆盖长会话 |
+| 长会话每次请求都带全部历史，费用和首字延迟上升 | 前缀不变，可以命中供应商的前缀缓存；上限可按供应商调低 |
 
 **不采用的做法**
 

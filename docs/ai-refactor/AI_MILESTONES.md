@@ -777,7 +777,7 @@ D. 真实上游压测、体量实测与参数校准：
 
 - [ ] 在真实 Python Harness + 真实 Java `services/ai` / MySQL / ES / note + 受控模拟模型上游下重跑并发压测，记录整条链路瓶颈：覆盖纯文本/检索并发、混入 `kb_view_doc` 子进程渲染并发（`visual-render-concurrency`）与 `RunWorkspace` 终态字节释放、M17 思考流并发隔离与断流重试，以及 Java 长时间稳态 GC/堆泄漏复核（M16.1 遗留观察项）
 - [ ] M17.6 Trace 体量实测：在 `trace.context` 全文 `blobs` 与思考流常开、事件永久保留的前提下，记录固定题组的单次事件条数与 MySQL 字节体量，评估 `trace_result_max_chars` 与供应商 `process_reasoning_max_chars` 上限
-- [ ] 校准配置默认值与验收线并回写相关方案：涵盖 Harness 预算（正文内联后的 `context_tokens` / `model_turns` / `tool_calls` / `wall_clock_s`）、M18 OCR/视觉默认值（重点校准 `ocr-timeout-s` / `ocr-max-memory-mb` 与 `doc:77` 实测差距），以及回写 `AI_REFACTOR_PLAN.md`、`KNOWLEDGE_RETRIEVAL_PLAN.md`、`PDF_OCR_VISION_PLAN.md`、`AGENT_TRACE_VIEW_PLAN.md`、`AGENT_OUTPUT_TEXT_PLAN.md`
+- [ ] 校准配置默认值与验收线并回写相关方案：涵盖 Harness 预算（`model_turns` / `tool_calls` / `wall_clock_s`；上下文上限已改由模型供应商的 `context_max_tokens` 配置）、M18 OCR/视觉默认值（重点校准 `ocr-timeout-s` / `ocr-max-memory-mb` 与 `doc:77` 实测差距），以及回写 `AI_REFACTOR_PLAN.md`、`KNOWLEDGE_RETRIEVAL_PLAN.md`、`PDF_OCR_VISION_PLAN.md`、`AGENT_TRACE_VIEW_PLAN.md`、`AGENT_OUTPUT_TEXT_PLAN.md`
 
 E. 文档同步与状态收口：
 
@@ -1564,3 +1564,36 @@ Java、前端、Java OpenAPI 与 SQL 未改动；Nacos 只删除 `history-recent
 - 三项行为变化：放不下的旧轮次整轮省略；同一轮多条结果平均收缩；换行密集的长历史截断保留，不再整条丢弃。
 - 验证：新测试在旧实现上 **19 failed / 149 passed**，实现后同组 **168 passed**；受影响测试 **293 passed**，宿主机全量非 OCR **846 passed / 22 skipped**，固定种子随机流程累计 **10600** 条通过。语料非真实 OCR **10 passed**、PDF 非真实 OCR **23 passed**、真实 RapidOCR 空格恢复 **5 passed**；真实单篇 OCR 仍因既有本机内存限制失败，未改 OCR。
 - Docker 最终镜像与真实栈 E2E：`process` **2 passed**，`retrieval` **20 passed / 14 skipped**，`content-inline` **6 passed**；脚本化供应商、临时超管与容器均恢复清理，未调用真实模型或真实供应商。逐文件清单见 [`docs/changelist/2026-12-27-harness-simplification-review-round3-fixes.md`](../changelist/2026-12-27-harness-simplification-review-round3-fixes.md)。
+
+---
+
+## 上下文总上限实施记录（2026-12-27）
+
+契约：[`2026-12-27-context-max-tokens.md`](../../.claude/openspec/changes/2026-12-27-context-max-tokens.md)。逐文件清单：[`docs/changelist/2026-12-27-context-max-tokens.md`](../changelist/2026-12-27-context-max-tokens.md)。
+
+### 用户确认的规则
+
+- 上限加在模型供应商 `a_model_provider.context_max_tokens`，默认 500000，范围 32000–1000000，已有供应商取默认值；Nacos 的 `context-tokens` 删除。
+- 没有单独的历史限额，历史全部带上。超过总上限时停止本次运行，提示「当前会话内容过长，请新建会话后继续」，不丢弃任何内容。
+- 单条工具结果的 10000 字符限制不变；单个大目录（`depth=3`、约 50 节以上）整门课一起省略的问题不在本次范围。
+
+### 实现结果
+
+- `ContextBuilder` 不再分配窗口：历史、问题和全部工具轮次按顺序完整编译，相邻两次请求只在末尾追加。原来的历史截断、同轮平摊、旧轮次省略和反复试算全部删除，文件从 653 行减到 459 行。
+- 循环开跑时从供应商快照读取一次上限，每轮编译后比较；超过时以 `BUDGET_CONTEXT_TOKENS` 结束，不调用模型。
+- 只有配置为原样回传的思考才携带并计量。
+- 用户文案由 Java 按错误类别映射，`apps/web` 的允许列表同步加入；真实栈验收发现只改 Java 时页面仍显示通用提示，已补失败用例后修复。
+- 不再写入模型消息的「完整结果引用」与无调用方的 `_evidence_layer` 一并删除，关闭 M16.8「证据层只留 500 字和一个不可读引用」的遗留项。
+
+### 验证记录
+
+| 项目 | 结果 |
+|---|---|
+| 新用例在旧代码上 | 19 failed / 61 passed，覆盖退回轮整轮失败、并行目录不可见、较早轮次消失、思考占用额度和空白历史反复计数 |
+| Python 宿主机单测（不含 `test_pdf_ocr.py`） | 846 passed / 22 skipped / 1 failed；失败的是真实 RapidOCR 语料用例，改动前同样失败 |
+| `test_pdf_ocr.py` 非真实 OCR | 23 passed |
+| Java `ai` 模块 | 149 passed |
+| `apps/manage` / `apps/web` 单测 | 202 passed / 2310 passed |
+| 真实栈 E2E | `process` 2 passed；`content-inline` 6 passed；`retrieval` 首次 20 passed、14 skipped，最终镜像上 19 passed、1 failed：Ctrl+点击引用打开新标签页不稳定，改动前的 `apps/web` 重复 20 次同样失败 4 次 |
+| 上限真实栈验收 | 管理台改为 32000 后，约 4.3 万 token 的会话在下一次运行停止且不调用模型，页面显示确认文案；新建会话正常；改回 500000 后同一会话恢复，历史完整 |
+| 真实模型 | 未执行：本机没有供应商配置，首字延迟、缓存命中和回答质量待验证 |

@@ -275,9 +275,9 @@ Anynote Admin Console（左上品牌标识 + 环境徽标 PROD / DEV）
 完整承接并升级原 `apps/web` 的模型配置能力，采用上下双工作区或页内锚点结构：
 
 1. **上半区：模型供应商目录（`ModelProviderAdminController`）**
-   - `UTable` 展示列：展示名 + 基地址（`baseUrl`）、唯一标识（`providerKey`）、协议（`OpenAI 兼容`）、模型标签组（`UBadge` 折叠展示）、数据出境许可徽章（`允许出境` / `禁止出境`）、思考截断上限（`processReasoningMaxChars`）、状态（`启用` / `停用`）、更新时间、操作（编辑 / 删除）。
+   - `UTable` 展示列：展示名 + 基地址（`baseUrl`）、唯一标识（`providerKey`）、协议（`OpenAI 兼容`）、模型标签组（`UBadge` 折叠展示）、数据出境许可徽章（`允许出境` / `禁止出境`）、思考截断上限（`processReasoningMaxChars`）、上下文上限（`contextMaxTokens`）、状态（`启用` / `停用`）、更新时间、操作（编辑 / 删除）。
    - **新增/编辑侧边抽屉（`USlideover`）**：
-     - 字段：`providerKey`（编辑态只读）、`displayName`、`protocol`（固定 `openai_compatible`）、`baseUrl`（严格校验 `http://` 或 `https://`）、`apiKey`（密码框带显隐切换；新增必填，编辑留空提示「留空则保留现有加密凭据」）、模型列表（支持标签化 Tag 输入或逗号分隔批量粘贴，自动去重）、`processReasoningMaxChars`（整数 `500–200000`，默认 `8000`）、`dataEgressAllowed` 开关、`enabled` 开关。
+     - 字段：`providerKey`（编辑态只读）、`displayName`、`protocol`（固定 `openai_compatible`）、`baseUrl`（严格校验 `http://` 或 `https://`）、`apiKey`（密码框带显隐切换；新增必填，编辑留空提示「留空则保留现有加密凭据」）、模型列表（支持标签化 Tag 输入或逗号分隔批量粘贴，自动去重）、`processReasoningMaxChars`（整数 `500–200000`，默认 `8000`）、`contextMaxTokens`（整数 `32000–1000000`，默认 `500000`，单次模型请求的上下文上限 token）、`dataEgressAllowed` 开关、`enabled` 开关。
    - **删除保护提示**：打开删除确认弹窗时，前端自动比对下方三张逻辑模型当前是否绑定了该 `providerKey`；若存在绑定，弹窗内显式高亮警告「当前供应商正被逻辑模型 `[agent_main]` 绑定，删除后新发起的对话将无法启动」。
 2. **下半区：运行时逻辑模型绑定（3 张并列/网格 `UPageCard`）**
    - 覆盖 `agent_main`（主对话模型）、`fast`（会话历史压缩模型）、`embedding`（知识向量索引模型）。
@@ -528,7 +528,7 @@ server {
 | 被测层级 | 必测用例与边界场景 |
 |---|---|
 | **Nitro BFF（`server/**`）** | 1. `ADMIN_X` 正常登录写 `manage_at`/`manage_rt` 且响应不含明文 token<br/>2. 普通角色登录返回 `403/A0301`、无 `Set-Cookie`、且断言已调用后端 `/logout` 销票<br/>3. 写请求 `Origin` 不匹配返回 `403`<br/>4. `refreshWithLock` 10 个并发失效请求只触发 1 次后端 `/refresh`<br/>5. `/api/auth/me` 检测到角色降权或停用时主动销票并清 Cookie<br/>6. `/api/proxy/[...path]` 拦截非白名单路径（如 `/note/notes`、`/ai/internal/v1/runs`）与 `..` 路径穿越 |
-| **Schema 与纯函数（`app/lib/**`）** | 1. 模型供应商与逻辑模型校验（URL 合法性、思考截断字数 `500..200000`、向量维度 `1..2048`、`dataEgressAllowed` 出境阻断、供应商被引用检测）<br/>2. 24 项检索参数的上下界校验、交叉约束（`default <= max`）与默认值 diff 计算<br/>3. `buildTraceTimeline`：乱序/跨轮事件归并、TTFT 与生成阶段切分、`trace.context.attributes.blobs` 哈希池上下文还原、缺省/截断容错 |
+| **Schema 与纯函数（`app/lib/**`）** | 1. 模型供应商与逻辑模型校验（URL 合法性、思考截断字数 `500..200000`、上下文上限 `32000..1000000`、向量维度 `1..2048`、`dataEgressAllowed` 出境阻断、供应商被引用检测）<br/>2. 24 项检索参数的上下界校验、交叉约束（`default <= max`）与默认值 diff 计算<br/>3. `buildTraceTimeline`：乱序/跨轮事件归并、TTFT 与生成阶段切分、`trace.context.attributes.blobs` 哈希池上下文还原、缺省/截断容错 |
 | **Composables（`app/composables/**`）** | 打桩 `openapi-fetch` 客户端，验证各 Query / Mutation 成功拆包、业务错误码（如 `A0160`、`A0301`）异常映射、保存成功后对应 Query Key 精确失效 |
 | **关键 UI 组件** | 供应商抽屉表单、逻辑模型卡片、检索参数分组卡、Trace 检查器 Tab 切换与用户可见视图对比；**所有 `USelect` / `USelectMenu` 使用真实指针序列验证弹层开启与深浅色语义背景/前景类** |
 
