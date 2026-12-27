@@ -1613,3 +1613,9 @@ Java、前端、Java OpenAPI 与 SQL 未改动；Nacos 只删除 `history-recent
 | Java `ai` 模块 / `apps/web` 单测 | 151 passed / 2314 passed |
 | 真实栈 E2E | `process` 2 passed；`retrieval` 20 passed、14 skipped；`content-inline` 6 passed |
 | 超限真实栈验收 | 8 项全部通过，含刷新后提示、无重试按钮；桌面与移动端截图已核对 |
+
+同日第二批（逐文件清单：[`docs/changelist/2026-12-27-outline-children-paging.md`](../changelist/2026-12-27-outline-children-paging.md)）：
+
+- **目录下级漏条目**：`kb_outline` 展开下级时每个节点只取一页，未取完时原先没有任何提示；现在附 `childrenTotal` 与 `childrenHasMore`，工具描述说明怎么翻页。
+- **管理台 `fast` 卡片**：历史压缩已删除，文案改为「评测评分模型（fast）」。
+- **真实模型验证未执行**：`stepfun` / `step-5` 的密钥与模型名有效，但供应商以 402 `quota_exceeded` 拒绝请求，待充值后补做长上下文首字延迟、缓存命中、43 道评测题和思考格式探测。

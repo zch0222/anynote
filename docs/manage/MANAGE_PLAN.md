@@ -280,7 +280,7 @@ Anynote Admin Console（左上品牌标识 + 环境徽标 PROD / DEV）
      - 字段：`providerKey`（编辑态只读）、`displayName`、`protocol`（固定 `openai_compatible`）、`baseUrl`（严格校验 `http://` 或 `https://`）、`apiKey`（密码框带显隐切换；新增必填，编辑留空提示「留空则保留现有加密凭据」）、模型列表（支持标签化 Tag 输入或逗号分隔批量粘贴，自动去重）、`processReasoningMaxChars`（整数 `500–200000`，默认 `8000`）、`contextMaxTokens`（整数 `32000–1000000`，默认 `500000`，单次模型请求的上下文上限 token）、`dataEgressAllowed` 开关、`enabled` 开关。
    - **删除保护提示**：打开删除确认弹窗时，前端自动比对下方三张逻辑模型当前是否绑定了该 `providerKey`；若存在绑定，弹窗内显式高亮警告「当前供应商正被逻辑模型 `[agent_main]` 绑定，删除后新发起的对话将无法启动」。
 2. **下半区：运行时逻辑模型绑定（3 张并列/网格 `UPageCard`）**
-   - 覆盖 `agent_main`（主对话模型）、`fast`（会话历史压缩模型）、`embedding`（知识向量索引模型）。
+   - 覆盖 `agent_main`（主对话模型）、`fast`（评测评分模型，仅供离线评测的可选评分使用）、`embedding`（知识向量索引模型）。
    - **智能联动与防呆校验**：
      - 选择供应商后，模型下拉框（`USelectMenu`）自动列出该供应商登记的 `models` 供一键选取，同时允许手动输入未预登记的模型 ID。
      - `agent_main` 专属显示「支持页面图像输入（`supportsVision`）」开关；`agent_main` 与 `fast` 显示「推理输出格式（`none` / `reasoning_content` / `reasoning` / `think_tag`）」与「推理回传方式（`none` / `empty` / `original`）」。
