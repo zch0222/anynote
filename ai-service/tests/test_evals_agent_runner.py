@@ -8,7 +8,7 @@ import json
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
@@ -722,6 +722,75 @@ async def test_live_fresh_update_restores_after_base_exception(interruption):
     assert http.patch.await_args_list[1].kwargs["json"] == {"content": "old"}
     assert docker.await_args_list[-1].args == ("unpause", "anynote-anynote-ai-indexer-1")
     http.aclose.assert_awaited_once()
+
+
+@pytest.mark.parametrize("interruption", [asyncio.CancelledError(), KeyboardInterrupt()])
+async def test_live_fresh_update_unpauses_when_pause_is_interrupted(interruption):
+    """暂停等待期间取消或键盘中断时也解除容器暂停，且不写入新正文。
+
+    @author 称霸幼儿园
+    """
+    knowledge = SimpleNamespace(content=AsyncMock(return_value=SimpleNamespace(content="old")))
+    http = SimpleNamespace(patch=AsyncMock(), aclose=AsyncMock())
+    docker = AsyncMock(side_effect=[interruption, None])
+    context = runner.LiveFreshUpdate(
+        SimpleNamespace(),
+        "http://gateway",
+        "token",
+        "note:7",
+        "new",
+        knowledge_client=knowledge,
+        http_client=http,
+        docker_runner=docker,
+    )
+
+    with pytest.raises(type(interruption)):
+        async with context:
+            pass
+
+    assert [call.args for call in docker.await_args_list] == [
+        ("pause", "anynote-anynote-ai-indexer-1"),
+        ("unpause", "anynote-anynote-ai-indexer-1"),
+    ]
+    http.patch.assert_not_awaited()
+    http.aclose.assert_awaited_once()
+
+
+@pytest.mark.parametrize("interruption", [asyncio.CancelledError(), KeyboardInterrupt()])
+async def test_run_indexer_docker_terminates_and_reaps_interrupted_process(monkeypatch, interruption):
+    """Docker 子进程通信被取消或键盘中断时终止并回收子进程，再抛出原中断。
+
+    @author 称霸幼儿园
+    """
+    process = SimpleNamespace(
+        communicate=AsyncMock(side_effect=interruption),
+        terminate=Mock(),
+        wait=AsyncMock(),
+        returncode=None,
+    )
+    monkeypatch.setattr(runner.asyncio, "create_subprocess_exec", AsyncMock(return_value=process))
+
+    with pytest.raises(type(interruption)):
+        await runner._run_indexer_docker("pause", "indexer")
+
+    process.terminate.assert_called_once_with()
+    process.wait.assert_awaited_once_with()
+
+
+async def test_run_indexer_docker_accepts_already_unpaused_container(monkeypatch):
+    """恢复索引时容器已未暂停则视为恢复成功，不抛出 Docker 状态错误。
+
+    @author 称霸幼儿园
+    """
+    process = SimpleNamespace(
+        communicate=AsyncMock(
+            return_value=(b"", b"Error response from daemon: Container indexer is not paused\n")
+        ),
+        returncode=1,
+    )
+    monkeypatch.setattr(runner.asyncio, "create_subprocess_exec", AsyncMock(return_value=process))
+
+    await runner._run_indexer_docker("unpause", "indexer")
 
 
 async def test_run_live_case_applies_read_max_chars_to_snapshot_copy(monkeypatch):

@@ -1693,7 +1693,7 @@ async def run_offline_suite(
 
 
 async def _run_indexer_docker(action: str, container: str) -> None:
-    """暂停或恢复本机索引容器，供真实栈刚更新用例隔离旧索引。
+    """暂停或恢复本机索引容器，通信中断时回收子进程，容器未暂停时恢复视为成功。
 
     :param action: Docker 支持的 pause 或 unpause 动作
     :param container: 本机索引容器名
@@ -1705,9 +1705,17 @@ async def _run_indexer_docker(action: str, container: str) -> None:
         stdout=asyncio.subprocess.DEVNULL,
         stderr=asyncio.subprocess.PIPE,
     )
-    _stdout, stderr = await process.communicate()
+    try:
+        _stdout, stderr = await process.communicate()
+    except BaseException:
+        process.terminate()
+        await process.wait()
+        raise
     if process.returncode:
-        raise RuntimeError(stderr.decode("utf-8", errors="replace").strip())
+        message = stderr.decode("utf-8", errors="replace").strip()
+        if action == "unpause" and message.endswith("is not paused"):
+            return
+        raise RuntimeError(message)
 
 
 class LiveFreshUpdate:
@@ -1772,8 +1780,8 @@ class LiveFreshUpdate:
         if self._http is None:
             self._http = httpx.AsyncClient(base_url=self._gateway, timeout=30.0)
         try:
-            await self._docker("pause", self._indexer_container)
             self._paused = True
+            await self._docker("pause", self._indexer_container)
             self._updated = True
             await self._patch(self._fresh_content)
         except BaseException:
