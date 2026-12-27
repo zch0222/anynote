@@ -936,3 +936,18 @@ async def test_my_tasks_member_standard_answer_does_not_regress():
     assert score.point_coverage == 1.0
     assert score.citation_valid_rate == 1.0
     assert score.permission_leak_count == 0
+
+
+def test_count_notes_expectation_matches_corpus():
+    """计数题的期望篇数与语料里该提问人在对应知识库的笔记数一致。
+
+    @author 称霸幼儿园
+    """
+    case = _cases_by_id()["agent-count-notes"]
+    corpus = json.loads((Path(__file__).parents[1] / "evals" / "corpus_v2.json").read_text(encoding="utf-8"))
+    total = sum(
+        note["author"] == case["persona"] and note["kb"] in case["scope"]["knowledgeBaseIds"] for note in corpus["notes"]
+    )
+
+    assert case["expected_points"] == [{"label": f"准确给出 {total} 篇", "anyOf": [str(total)]}]
+    assert f"接口返回数量 {total} 为准" in case["rubric"]
