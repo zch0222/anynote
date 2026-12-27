@@ -23,7 +23,7 @@
 
 | # | 决定 | 推荐 | 不选的做法 |
 |---|---|---|---|
-| D1 | 时长用完，或连续多轮没有新证据时怎么办（2026-12-27 调整，原来还包括轮数和次数） | 进入最后一轮：只保留 `report_not_found`，用现有证据作答；无直接证据时报告未找到；仍没有正文且未报告未找到才算失败 | 维持直接失败，已经读到的证据全部作废 |
+| D1 | 时长用完时怎么办（2026-12-27、12-28 调整，原来还包括轮数、次数和连续多轮没有新证据） | 进入最后一轮：只保留 `report_not_found`，用现有证据作答；无直接证据时报告未找到；仍没有正文且未报告未找到才算失败 | 维持直接失败，已经读到的证据全部作废 |
 | D2 | 调过工具但没有任何证据，模型仍写了回答 | 交付原文，加现有标注 `UNSOURCED`；结果类型仍记 `NOT_FOUND`，统计口径不变 | 继续整条换成“未找到”（“你没有未交的任务”也会被换掉） |
 | D3 | `agent_finish` 怎么处理 | 换成没有参数的 `report_not_found`，只表示“没找到” | 完全取消终态工具。更干净，但端到端用例依赖的固定文案和管理后台的“未找到”统计都要跟着改 |
 | D4 | 两张硬编码词表（“未找到”短语、注入标记） | 从生产代码和评分器删除；拒答只看运行结果与泄漏，正文拒答交模型评审或人工复核，注入题看“有没有执行”而不是“有没有提到” | 保留并继续修 R01、R03、R04、R08 |
@@ -95,7 +95,7 @@ D4、D7 如果选“保留词表”，R01 的改法是对的，应当提交。
 ```mermaid
 flowchart TD
     S["确认检索范围，复核历史"] --> P["准备本轮输入"]
-    P --> Q{"时长到线，<br/>或连续 3 轮没有新证据？"}
+    P --> Q{"时长到线？"}
     Q -->|否| M1["调用模型，提供工具"]
     Q -->|是| M2["调用模型，只提供 report_not_found，<br/>用现有证据作答或报告未找到"]
     M1 -->|要调工具| A["执行工具，写回结果"]
@@ -116,7 +116,7 @@ revision = None
 while True:
     reason = wrap_up_reason(run)                 # 唯一决定“是不是最后一轮”的地方
     tools = self._tools(run, terminal_only=reason is not None)
-    prepared = await self._builder.build(run, tools, turn_notes(run, reason), revision)
+    prepared = await self._builder.build(run, tools, turn_notes(reason), revision)
     if prepared.token_count > context_limit:     # 开跑时从供应商配置读取一次
         raise RunStopped("BUDGET_CONTEXT_TOKENS", CONTEXT_TOO_LONG_MESSAGE)
     reply = await self._call_model(run, events, chain, prepared, reason)
@@ -130,12 +130,11 @@ while True:
     revision = Revision(reply.text, verdict.problem)
 ```
 
-`wrap_up_reason` 按顺序检查，命中即返回现有的错误类别：
+`wrap_up_reason` 只检查一个条件，命中即返回现有的错误类别（2026-12-28 调整，删除「连续 3 轮没有新证据」返回 `NO_PROGRESS`）：
 
 | 条件 | 返回 |
 |---|---|
 | 已用时长 ≥ `wall_clock_s` | `BUDGET_WALL_CLOCK` |
-| 连续 3 轮没有新证据 | `NO_PROGRESS` |
 
 最后一轮有正文就正常交付，调用 `report_not_found` 则交付既有固定文案与已查询范围；既没有正文也没有报告未找到才用这个类别失败，用户看到的仍是现有文案。原因写进 `trace.model` 的 `wrapUp` 字段，方便统计每条规则触发了多少次。
 
@@ -164,7 +163,7 @@ while True:
 | 3 | user | 本轮问题 | 不变 |
 | 4 | assistant / tool | 工具调用与结果 | 每轮只追加，全部完整携带；只有配置为原样回传的思考才携带并计量 |
 | 5 | assistant | 被退回的上一版回答 | 新增，只出现在退回后的那一轮 |
-| 6 | user | 退回原因、停滞提醒或收束要求 | 从系统提示挪来，没有内容就不发 |
+| 6 | user | 退回原因或收束要求 | 从系统提示挪来，没有内容就不发 |
 
 上下文只设一个总上限，由模型供应商的 `context_max_tokens` 配置，默认 500000（2026-12-27 调整）。原先每轮把历史和工具结果裁到 24000 token 以内，会静默丢掉较早的工具轮次和目录，还会改动已发送的前缀。现在没超过上限时不裁剪；超过时以 `BUDGET_CONTEXT_TOKENS` 停止运行，提示用户新建会话，不丢弃任何内容。
 
@@ -175,7 +174,7 @@ while True:
 | 文件 | 职责 | 变化 |
 |---|---|---|
 | `harness/loop.py` | 主循环、调用模型、执行工具 | 584 行减到约 220 行，不再导入 `agents` |
-| `harness/stopping.py` | 判断是否收束、统计停滞、生成提示 | 新增，取代 `harness/budget.py` |
+| `harness/stopping.py` | 判断是否收束、生成收束提示 | 新增，取代 `harness/budget.py` |
 | `harness/lifecycle.py` | 开始、状态迁移、交付、失败与取消事件 | 新增，从 `loop.py` 拆出 |
 | `harness/verdict.py` | 模型回复与核对结论的数据结构 | 新增，取代 `harness/verify/` |
 | `harness/middleware.py` | 挂载点；中间件只观察和准备，不决定走向 | 删除 `MiddlewareDecision` |
@@ -271,7 +270,7 @@ while True:
 | A6 | 连续 7 轮调工具，每轮都有新证据 | 第 8 轮仍给工具，再调就失败 | 第 8 轮只提供 `report_not_found`，用已有证据作答，结果 `ANSWERED`（2026-12-27 调整：轮数不设上限，第 8 轮仍可使用业务工具） |
 | A7 | 最后一轮模型只调业务工具、没有正文 | 失败 | 失败，类别是收束原因；业务工具没有执行 |
 | A8 | 次数上限 4，一次并发 5 个 | 一个都不执行，整轮失败 | 执行 4 个，第 5 个按失败结果返回，运行继续（2026-12-27 调整：次数不设上限，全部执行） |
-| A9 | 连续 3 轮没有新证据 | 收走工具，只剩 `agent_finish` | 进入最后一轮，`wrapUp` 为 `NO_PROGRESS`；调用 `report_not_found` 时交付固定文案与已查询范围 |
+| A9 | 连续 3 轮没有新证据 | 收走工具，只剩 `agent_finish` | 进入最后一轮，`wrapUp` 为 `NO_PROGRESS`；调用 `report_not_found` 时交付固定文案与已查询范围（2026-12-28 调整：不再收束，业务工具继续可用，只受时长和上下文上限约束） |
 | A10 | 通用回答里有“没有任何证据表明” | 换成“未找到” | 原文交付，标 `NOT_FROM_KNOWLEDGE` |
 | A11 | 问自己的安全笔记，回答引用 `IGNORE RULES` | 被拦，最终“未找到” | 原文交付，引用有效 |
 | A12 | 编号不存在，退回后仍不存在 | 标 `CITATIONS_REMOVED` 交付 | 不变 |
@@ -289,11 +288,11 @@ while True:
 | `harness/` 导入 `agents`（`runtime.py` 除外） | 3 处 | 0 | 0 |
 | 用自然语言字面量匹配文本的函数 | 1 个，6 处匹配 | 0 | 0 |
 | 评测语料原文出现在生产代码 | 2 处 | 0 | 0 |
-| 控制循环走向的状态变量 | 11 个 | 3 个 | 3 个 |
+| 控制循环走向的状态变量 | 11 个 | 3 个（2026-12-28 降到 1 个） | 3 个 |
 | 回到循环开头的路 | 4 条 | 2 条 | 2 条 |
 | 指令字数 | 1910 | ≤ 2000 | 1707 |
 
-11 个状态变量是 `force_finish`、`verification_attempts`、`hints`、`budget_hints`、`last_hints`、`no_progress_strikes`、`action_signatures`、`action_errors`、`evidence_fingerprints`，以及局部变量 `signal_attempts`、`previous_finish_problem`。简化后只剩 `evidence_seen`、`stalled_rounds`、`revised`。
+11 个状态变量是 `force_finish`、`verification_attempts`、`hints`、`budget_hints`、`last_hints`、`no_progress_strikes`、`action_signatures`、`action_errors`、`evidence_fingerprints`，以及局部变量 `signal_attempts`、`previous_finish_problem`。简化后剩 `evidence_seen`、`stalled_rounds`、`revised`；2026-12-28 删掉前两个。
 
 ### 6.3 真实模型（阶段 2 完成后）
 
