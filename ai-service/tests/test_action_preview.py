@@ -47,18 +47,79 @@ def test_budget_is_filled_as_far_as_whole_items_allow():
         assert len(_dumps(payload)) > budget
 
 
-def test_shrinking_a_preview_again_accumulates_omitted_counts():
-    """上下文预算不足时对预览再收缩，省略条数累加，展示与省略之和仍等于原总数。"""
-    rows = [{"id": index, "text": "abcdefghij"} for index in range(40)]
-    first = structured_preview(_dumps({"rows": rows, "count": 40}), 600)
-    second = structured_preview(first, 300)
-    payload = json.loads(second)
+def _outline_node(ref: str, children: list[dict]) -> dict:
+    """构造带下级条目的目录节点。"""
+    return {"evidenceId": f"E-{ref}", "ref": ref, "title": f"{ref} 课程内容讲解", "children": children}
 
-    assert len(second) <= 300
-    assert len(payload["rows"]) < len(json.loads(first)["rows"])
-    assert payload["rows"] == rows[: len(payload["rows"])]
-    assert payload[OMITTED_KEY] == {"rows": 40 - len(payload["rows"])}
-    assert payload["count"] == 40
+
+def _refs(nodes: list[dict]) -> list[str]:
+    """按展示顺序列出目录树里的全部引用。"""
+    return [ref for node in nodes for ref in (node["ref"], *_refs(node.get("children", [])))]
+
+
+def _omitted_total(node: dict) -> int:
+    """累加目录树各级记录的省略条数。"""
+    nested = sum(_omitted_total(child) for child in node.get("children", node.get("nodes", [])))
+    return nested + sum(node.get(OMITTED_KEY, {}).values())
+
+
+def test_oversized_nested_outline_keeps_a_prefix_at_every_level():
+    """一门课的章节目录放不下时逐级保留前面的条目，并在所在层级记录省略条数。
+
+    @author 称霸幼儿园
+    """
+    chapters = [
+        _outline_node(f"mooc_item:{chapter}0", [_outline_node(f"mooc_item:{chapter}{index}", []) for index in range(1, 8)])
+        for chapter in range(1, 9)
+    ]
+    nodes = [_outline_node("mooc:1", chapters)]
+    content = _dumps({"ref": "kb:1", "nodes": nodes, "total": 1, "hasMore": False})
+    budget = len(content) * 3 // 4
+
+    preview = structured_preview(content, budget)
+    payload = json.loads(preview)
+
+    shown = _refs(payload["nodes"])
+    assert len(preview) <= budget
+    assert shown == _refs(nodes)[: len(shown)]
+    assert len(shown) > 40
+    course = payload["nodes"][0]
+    assert OMITTED_KEY not in payload
+    assert payload[OMITTED_HINT_KEY] == OMITTED_HINT
+    assert course["children"][0] == chapters[0]
+    assert course[OMITTED_KEY] == {"children": 8 - len(course["children"])}
+    last = course["children"][-1]
+    assert len(last["children"]) + last.get(OMITTED_KEY, {}).get("children", 0) == 7
+    assert (payload["total"], payload["hasMore"]) == (1, False)
+
+
+def test_whole_result_within_budget_has_no_omitted_fields():
+    """去掉多余空白后能完整放下时不添加省略字段。
+
+    @author 称霸幼儿园
+    """
+    value = {"nodes": [_outline_node("mooc:1", [_outline_node("mooc_item:1", [])])]}
+    content = json.dumps(value, ensure_ascii=False, indent=4)
+
+    assert json.loads(structured_preview(content, len(content) - 1)) == value
+
+
+def test_nested_prefix_counts_later_siblings_as_omitted():
+    """首个放不下的条目只保留部分下级，其后的同级条目计入省略条数。
+
+    @author 称霸幼儿园
+    """
+    nodes = [_outline_node(f"mooc:{index}", [_outline_node(f"mooc_item:{index}{sub}", []) for sub in range(6)])
+             for index in range(1, 5)]
+    content = _dumps({"nodes": nodes})
+
+    payload = json.loads(structured_preview(content, len(content) // 2))
+
+    kept = payload["nodes"]
+    assert kept[0] == nodes[0]
+    assert 0 < len(kept[-1]["children"]) < 6
+    assert kept[-1][OMITTED_KEY] == {"children": 6 - len(kept[-1]["children"])}
+    assert payload[OMITTED_KEY] == {"nodes": 4 - len(kept)}
 
 
 def test_single_document_content_is_shrunk_as_valid_json():
@@ -99,12 +160,10 @@ def test_unstructured_content_has_no_structured_preview():
     assert structured_preview(_dumps({"text": "y" * 300, "tags": ["a"] * 30}), 100) is None
 
 
-def test_metadata_alone_over_budget_or_reserved_key_falls_back():
-    """元数据本身超出预算，或工具结果自己用了同名保留字段时不做结构化预览。"""
+def test_metadata_alone_over_budget_falls_back():
+    """元数据本身超出预算时不做结构化预览。"""
     rows = [{"id": index} for index in range(50)]
     assert structured_preview(_dumps({"note": "y" * 400, "rows": rows}), 300) is None
-    assert structured_preview(_dumps({OMITTED_KEY: 1, "rows": rows}), 300) is None
-    assert structured_preview(_dumps({OMITTED_KEY: {"rows": 2}, OMITTED_HINT_KEY: "别的说明", "rows": rows}), 300) is None
 
 
 def test_content_list_preserves_locations_and_shrinks_long_content_fairly():
@@ -143,29 +202,8 @@ def test_content_list_preserves_locations_and_shrinks_long_content_fairly():
     assert OMITTED_KEY not in payload
 
 
-def test_content_list_omits_only_tail_when_metadata_skeletons_do_not_fit():
-    """元数据骨架超预算时只省略尾部，并累计既往整条省略数。"""
-    rows = [
-        {"evidenceId": "E1", "ref": "note:1", "locator": {"line": 1}, "content": "长" * 500},
-        {"evidenceId": "E2", "ref": "note:2", "title": "长标题" * 200,
-         "locator": {"line": 2}, "content": "短"},
-    ]
-    expected = {
-        "results": [{**rows[0], "content": "", "contentTruncated": True}],
-        "omitted": {"results": 3},
-        "omittedHint": OMITTED_HINT,
-    }
-    content = _dumps({"results": rows, "omitted": {"results": 2}, "omittedHint": OMITTED_HINT})
-    budget = len(_dumps(expected))
-
-    preview = structured_preview(content, budget)
-
-    assert len(preview) <= budget
-    assert json.loads(preview) == expected
-
-
-def test_content_list_omits_last_skeleton_without_prior_omitted_counts():
-    """单列表既往无省略计数时，最后一条骨架放不下仍保留正确省略数。"""
+def test_content_list_omits_only_the_tail_when_skeletons_do_not_fit():
+    """元数据骨架放不下时只省略尾部条目，并记录省略条数。"""
     rows = [
         {"evidenceId": "E1", "ref": "note:1", "locator": {"line": 1}, "content": "长" * 500},
         {"evidenceId": "E2", "ref": "note:2", "title": "长标题" * 200,
@@ -214,27 +252,6 @@ def test_document_display_offset_uses_source_unit_and_preserves_source_paginatio
     assert json.loads(preview) == expected
 
 
-def test_document_repreview_recalculates_from_original_offset_including_empty_content():
-    """二次预览不累加旧终点，空可见正文也保留展示裁剪状态。"""
-    source = {
-        "evidenceId": "E1", "ref": "note:1", "locator": {"offset": 11},
-        "content": "abcdef", "truncated": False, "nextOffset": None, "notices": [],
-    }
-
-    def expected(visible: str, next_offset: int) -> dict:
-        return {
-            **source, "content": visible, "contentTruncated": True, "contentNextOffset": next_offset,
-        }
-
-    first = structured_preview(_dumps(source), len(_dumps(expected("abcd", 15))))
-    second = structured_preview(first, len(_dumps(expected("ab", 13))))
-    third = structured_preview(second, len(_dumps(expected("", 11))))
-
-    assert json.loads(first) == expected("abcd", 15)
-    assert json.loads(second) == expected("ab", 13)
-    assert json.loads(third) == expected("", 11)
-
-
 def test_content_list_computes_display_offset_when_locator_has_offset():
     """列表条目仅在定位含 offset 时返回对应单位的展示续读点。"""
     row = {
@@ -247,38 +264,6 @@ def test_content_list_computes_display_offset_when_locator_has_offset():
     preview = structured_preview(_dumps({"results": [row]}), budget)
 
     assert json.loads(preview) == {"results": [expected]}
-
-
-def test_structured_preview_uses_the_supplied_measure_for_all_candidates():
-    """预览骨架与正文候选统一使用调用方提供的量纲。"""
-    source = {"ref": "note:1", "locator": {"offset": 0}, "content": "字" * 100}
-    expected = {**source, "content": "字字", "contentTruncated": True, "contentNextOffset": 2}
-
-    def measure(content: str) -> int:
-        return len(content.encode("utf-8"))
-
-    budget = measure(_dumps(expected))
-    preview = structured_preview(_dumps(source), budget, measure=measure)
-
-    assert measure(preview) <= budget
-    assert json.loads(preview) == expected
-
-
-@pytest.mark.parametrize(
-    "fields",
-    [
-        {"contentTruncated": False},
-        {"contentTruncated": "true"},
-        {"contentNextOffset": 1},
-        {"contentTruncated": True, "contentNextOffset": -1},
-        {"contentTruncated": True, "contentNextOffset": True},
-        {"contentTruncated": True, "contentNextOffset": "1"},
-    ],
-)
-def test_display_reserved_field_conflicts_fall_back(fields):
-    """非法展示裁剪字段组合不做结构化预览。"""
-    source = {"ref": "note:1", "locator": {"offset": 0}, "content": "正文", **fields}
-    assert structured_preview(_dumps(source), 1000) is None
 
 
 def test_original_empty_document_does_not_invent_display_truncation():

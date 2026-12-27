@@ -120,18 +120,16 @@ class ActionPlane:
     def observe(self, run: RunContext, result: ActionResult) -> Observation:
         """将完整行动结果压缩成可写回状态的观察。
 
-        超过展示长度的结果全文留在工作区。JSON 对象结果压成同一长度内的结构化预览，正文列表优先保留定位并收缩正文，
-        其他列表保留完整条目前缀；非 JSON 结果按 ``large_result_preview_chars`` 截取。观察记下本次调用登记的证据编号。
+        超过展示长度时，JSON 对象结果压成同一长度内的结构化预览，正文列表优先保留定位并收缩正文，
+        其他列表逐级保留条目前缀；非 JSON 结果按 ``large_result_preview_chars`` 截取。观察记下本次调用登记的证据编号。
 
         :param run: 当前运行
         :param result: 完整行动结果
         :return: 紧凑观察
         """
         content = result.content
-        reference = None
         limit = self._full_result_chars(run, result.tool_name)
         if len(content) > limit:
-            reference = run.workspace.put_result(content)
             content = structured_preview(content, limit) or content[: run.runtime.large_result_preview_chars]
         run.workspace.add_evidence(result.evidence)
         for attachment in result.visuals:
@@ -141,7 +139,6 @@ class ActionPlane:
             tool_name=result.tool_name,
             status=result.status,
             content=content,
-            result_ref=reference,
             error_category=result.error_category,
             retryable=result.retryable,
             duration_ms=result.duration_ms,

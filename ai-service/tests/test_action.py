@@ -61,7 +61,6 @@ async def test_oversized_json_result_keeps_metadata_and_whole_rows():
     assert payload["notices"] == ["索引落后"]
     assert payload["rows"] and payload["rows"] == rows[: len(payload["rows"])]
     assert payload["omitted"] == {"rows": 30 - len(payload["rows"])}
-    assert run.workspace.get_result(observation.result_ref) == content
 
 
 async def test_declared_result_budget_and_runtime_threshold_take_the_larger():
@@ -77,7 +76,6 @@ async def test_declared_result_budget_and_runtime_threshold_take_the_larger():
 
     for observation in (declared, configured):
         assert observation.content == "y" * 300
-        assert observation.result_ref is None
 
 
 async def test_invalid_arguments_do_not_execute_handler():
@@ -98,7 +96,7 @@ async def test_invalid_arguments_do_not_execute_handler():
 
 
 async def test_identity_policy_execution_and_large_observation():
-    """行动绑定运行身份，大结果外置且证据去重。"""
+    """行动绑定运行身份，非 JSON 大结果按长度截取且证据去重。"""
     observed = {}
 
     async def handler(args, action):
@@ -118,8 +116,6 @@ async def test_identity_policy_execution_and_large_observation():
     observation = plane.observe(run, result)
     assert result.status == ActionStatus.SUCCESS
     assert observed == {"runId": "run-test", "token": "secret-user-token", "query": "q"}
-    assert observation.result_ref
-    assert run.workspace.get_result(observation.result_ref) == "x" * 300
     assert observation.content == "x" * 10
     assert run.workspace.evidence[0].evidence_id == "e1"
 

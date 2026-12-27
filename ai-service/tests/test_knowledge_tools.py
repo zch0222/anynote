@@ -46,6 +46,7 @@ from tests.knowledge_fakes import (
     snapshot,
 )
 from tools.knowledge import KNOWLEDGE_TOOL_NAMES
+from tools.knowledge.common import RESULT_FULL_CHARS
 
 EXPECTED_SUMMARIES = {
     "kb_list": "列出可访问的知识库",
@@ -323,7 +324,6 @@ async def test_read_default_length_result_is_observed_whole():
 
     assert len(result.content) > run.runtime.large_result_chars
     assert observation.content == result.content
-    assert observation.result_ref is None
     assert _payload(result)["content"] == "字" * 1990
 
 
@@ -711,8 +711,41 @@ async def test_outline_default_page_is_observed_whole():
 
     assert len(result.content) > run.runtime.large_result_chars
     assert observation.content == result.content
-    assert observation.result_ref is None
     assert len(_payload(result)["nodes"]) == 50
+
+
+async def test_outline_large_course_stays_visible_beyond_display_limit():
+    """复现：单门课目录超过展示上限时整门课被省略，观察里一条都看不到。
+
+    @author 称霸幼儿园
+    """
+    client = FakeKnowledgeClient()
+    client.allow("kb:1", kb_id=1)
+
+    def item(number: int, parent: str) -> OutlineNode:
+        return OutlineNode(ref=f"mooc_item:{number}", entityType="mooc_item", parentRef=parent,
+                           title=f"第{number}节 进程调度与内存管理", updateTime="2026-11-12T08:00:00")
+
+    client.outlines[("kb:1", None)] = OutlineResult(ref="kb:1", nodes=[
+        OutlineNode(ref="mooc:2", entityType="mooc", parentRef="kb:1", title="操作系统")])
+    client.outlines[("mooc:2", None)] = OutlineResult(
+        ref="mooc:2", nodes=[item(chapter * 100, "mooc:2") for chapter in range(1, 9)])
+    for chapter in range(1, 9):
+        client.outlines[("mooc:2", chapter * 100)] = OutlineResult(
+            ref="mooc:2", nodes=[item(chapter * 100 + index, f"mooc_item:{chapter * 100}") for index in range(1, 8)])
+    registry, _store = make_toolkit(client, FakeIndexReader())
+    run = make_tool_run()
+    plane = ActionPlane(registry)
+
+    result = await plane.execute(run, ToolCall(call_id="c1", name="kb_outline", arguments={"ref": "kb:1", "depth": 3}))
+    observation = plane.observe(run, result)
+
+    course = json.loads(observation.content)["nodes"][0]
+    chapters = course["children"]
+    assert len(result.content) > RESULT_FULL_CHARS >= len(observation.content)
+    assert course["ref"] == "mooc:2"
+    assert sum(1 + len(chapter["children"]) for chapter in chapters) > 40
+    assert course["omitted"]["children"] == 8 - len(chapters)
 
 
 async def test_outline_note_headings_are_citable_by_line_range():

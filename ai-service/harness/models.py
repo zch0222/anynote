@@ -6,7 +6,6 @@
 import asyncio
 import re
 import time
-import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -308,7 +307,6 @@ class Observation(BaseModel):
     tool_name: str
     status: ActionStatus
     content: str
-    result_ref: str | None = None
     error_category: ActionErrorCategory | None = None
     retryable: bool = False
     duration_ms: int = 0
@@ -357,7 +355,6 @@ class AgentDefinition(BaseModel):
 class RunWorkspace:
     """仅存在于单次运行内存中的工作区。"""
 
-    _results: dict[str, str] = field(default_factory=dict)
     _evidence: dict[str, EvidenceItem] = field(default_factory=dict)
     _visuals: dict[str, VisualAttachment] = field(default_factory=dict, repr=False)
     _pdf_cache: dict[tuple[str, str], bytes] = field(default_factory=dict, repr=False)
@@ -389,24 +386,6 @@ class RunWorkspace:
         """在运行结束时释放图像与 PDF 字节，保留安全元数据。"""
         self._visuals.clear()
         self._pdf_cache.clear()
-
-    def put_result(self, content: str) -> str:
-        """保存大结果并返回引用。
-
-        :param content: 完整结果
-        :return: 工作区引用
-        """
-        reference = f"result:{uuid.uuid4()}"
-        self._results[reference] = content
-        return reference
-
-    def get_result(self, reference: str) -> str | None:
-        """按引用读取完整结果。
-
-        :param reference: 工作区引用
-        :return: 完整结果或空值
-        """
-        return self._results.get(reference)
 
     def add_evidence(self, items: list[EvidenceItem]) -> int:
         """按证据标识去重写入。
