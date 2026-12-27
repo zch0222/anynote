@@ -1814,4 +1814,20 @@ Java、前端、Java OpenAPI 与 SQL 未改动；Nacos 只删除 `history-recent
 ### 遗留问题（已登记，暂不修改）
 
 - [ ] **模型仍可能反复填错 `subtype`**：最终代码的 20 次里有 1 次连续填错，用了 49.9 秒才答对。现在只由 90 秒时长兜底。
-- [ ] **参数 JSON 损坏时整轮直接失败**：`models/openai_compatible.py` 把它按 `MODEL_UNAVAILABLE` 处理，没有退给模型改正。不属于本次范围。
+- [x] **参数 JSON 损坏时整轮直接失败**：`models/openai_compatible.py` 把它按 `MODEL_UNAVAILABLE` 处理，没有退给模型改正。同日已修复，见[下节](#工具参数-json-损坏修复记录2026-12-28)。
+
+---
+
+## 工具参数 JSON 损坏修复记录（2026-12-28）
+
+逐文件清单：[`docs/changelist/2026-12-28-broken-tool-arguments.md`](../changelist/2026-12-28-broken-tool-arguments.md)。
+
+模型给出的工具参数不能解析成对象时，原来整轮失败，用户看到「模型服务暂时不可用，请稍后重试」。现在只有这一次调用失败，错误类别是 `INVALID_ARGUMENTS`，模型可以改正后继续。
+
+- **覆盖范围**：JSON 不完整或有语法错误、不是对象（`null`、数组等）、嵌套过深、数字过长、字符不完整。原来语法错误按 `MODEL_UNAVAILABLE` 失败，其余按 `INTERNAL` 失败。
+- **报错内容**：使用参数校验库的标准报错，例如 `Invalid JSON: EOF while parsing an object at line 1 column 16`，和其他参数错误格式相同，没有新增文案。普通用户只看到这一步失败，报错原文只在管理后台的 Trace 里。
+- **解析和校验用同一个解析器**：适配器改用 `pydantic_core.from_json`。标准库会放过半个字符的转义，之后连报错都无法序列化，这是随机用例发现的。
+- **回传给模型的调用记录写成 `{}`**：原文放在报错里，避免供应商解析历史调用时因为坏 JSON 拒绝整个请求。
+- **终态工具**：`report_not_found` 不读取参数，参数损坏时照常交付未找到。
+
+验证：6 万条随机破坏的参数文本没有一次异常；部署后的真实链路上，同一个坏参数脚本在旧代码容器里整轮失败，在新代码容器里正常完成；真实模型收到报错后，10 次都改出了合法 JSON，其中 4 次又填错了 `subtype`，属于上一节的遗留问题。
