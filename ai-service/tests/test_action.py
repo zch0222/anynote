@@ -6,9 +6,10 @@
 import asyncio
 import json
 import random
+from typing import Literal
 
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError, create_model
 
 from harness.action.plane import ActionPlane, ToolExecutionError
 from harness.action.policy import ReadOnlyActionPolicy
@@ -147,6 +148,39 @@ async def test_random_argument_text_never_breaks_the_run():
             assert arguments == {} and result.status == ActionStatus.FAILED
             rejected += 1
     assert rejected > 500
+
+
+@pytest.mark.parametrize("tools", [["search"], ["search", "read"], ["search", "read", "list"]])
+async def test_unknown_tool_is_returned_with_available_tools(tools):
+    """工具不存在时返回校验库的标准报错，只列出本次运行可用的工具。
+
+    :param tools: Agent 契约中已注册的工具
+    @author 称霸幼儿园
+    """
+    async def handler(_args, _action):
+        raise AssertionError("不应执行")
+
+    registry = ToolRegistry()
+    for name in [*tools, "hidden"]:
+        registry.register(ToolSpec(name=name, summary=name, description=name, args_model=SearchArgs, handler=handler))
+    run = make_run([*tools, "unregistered"])
+
+    result = await ActionPlane(registry).execute(run, ToolCall(call_id="c1", name="missing"))
+
+    with pytest.raises(ValidationError) as standard:
+        create_model("ToolCall", name=(Literal[tuple(tools)], ...)).model_validate({"name": "missing"})
+    assert (result.status, result.error_category) == (ActionStatus.FAILED, ActionErrorCategory.NOT_FOUND)
+    assert json.loads(result.content) == json.loads(standard.value.json())
+
+
+async def test_unknown_tool_without_available_tools_does_not_raise():
+    """当前 Agent 没有工具时，不存在的工具仍按未找到失败。
+
+    @author 称霸幼儿园
+    """
+    result = await ActionPlane(ToolRegistry()).execute(make_run(), ToolCall(call_id="c1", name="missing"))
+
+    assert (result.status, result.error_category) == (ActionStatus.FAILED, ActionErrorCategory.NOT_FOUND)
 
 
 async def test_identity_policy_execution_and_large_observation():

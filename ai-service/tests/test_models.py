@@ -141,6 +141,50 @@ def test_tool_arguments_merge_characters_split_across_fragments():
     assert parse("") == ({}, None)
 
 
+@pytest.mark.parametrize("call", [
+    {"function": {"arguments": '{"q": "笔记"}'}},
+    {"function": {"name": "", "arguments": '{"q": "笔记"}'}},
+    {"function": {"name": None, "arguments": '{"q": "笔记"}'}},
+    {"function": {"name": " ", "arguments": '{"q": "笔记"}'}},
+    {"function": None},
+    {},
+], ids=["没有名字", "空串", "空值", "空白", "函数为空值", "没有函数"])
+async def test_missing_tool_name_uses_placeholder_without_failing(call):
+    """工具名缺失时使用占位名，同轮其他调用和用量不受影响。
+
+    :param call: 工具调用片段
+    @author 称霸幼儿园
+    """
+    calls = {"tool_calls": [
+        {"index": 0, "id": "bad", **call},
+        {"index": 1, "id": "good", "function": {"name": "kb", "arguments": "{}"}},
+    ]}
+    content = sse(json.dumps({"choices": [{"delta": calls}]}), usage=True)
+    adapter = OpenAICompatibleAdapter(lambda timeout: httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _request: httpx.Response(200, content=content)), timeout=timeout,
+    ))
+
+    final = (await collect(adapter))[-1]
+
+    assert [(item.call_id, item.name) for item in final.tool_calls] == [("bad", "unknown"), ("good", "kb")]
+    assert final.usage.total_tokens == 5
+
+
+async def test_tool_name_split_across_fragments_is_joined():
+    """分片输出的工具名照常拼接，拆开的字符合并还原。
+
+    @author 称霸幼儿园
+    """
+    parts = [{"name": "kb_\ud83d", "arguments": ""}, {"name": "\ude00", "arguments": "{}"}]
+    chunks = [json.dumps({"choices": [{"delta": {"tool_calls": [{"index": 0, "function": part}]}}]}) for part in parts]
+    content = sse(*chunks, usage=True)
+    adapter = OpenAICompatibleAdapter(lambda timeout: httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _request: httpx.Response(200, content=content)), timeout=timeout,
+    ))
+
+    assert [item.name for item in (await collect(adapter))[-1].tool_calls] == ["kb_😀"]
+
+
 async def test_output_failure_is_never_replayed():
     """已产生文本后的流错误不重放请求。"""
     requests = 0

@@ -66,7 +66,9 @@ class ActionPlane:
         started = time.monotonic()
         spec = self._registry.get(call.name)
         if spec is None:
-            return self._failure(call, ActionErrorCategory.NOT_FOUND, started)
+            result = self._failure(call, ActionErrorCategory.NOT_FOUND, started)
+            result.content = self._unknown_tool_error(run, call.name)
+            return result
         try:
             arguments = self._validated(spec, call)
         except ValidationError as error:
@@ -159,6 +161,19 @@ class ActionPlane:
         spec = self._registry.get(tool_name)
         declared = spec.full_result_chars if spec is not None else None
         return max(run.runtime.large_result_chars, declared or 0)
+
+    def _unknown_tool_error(self, run: RunContext, name: str) -> str:
+        """构造工具不存在时的标准校验报错，列出本次运行可用的工具。
+
+        :param run: 当前运行
+        :param name: 模型给出的工具名
+        :return: 与参数错误格式一致的报错
+        """
+        tools = [repr(item) for item in run.agent.tools if self._registry.get(item) is not None]
+        expected = f"{', '.join(tools[:-1])} or {tools[-1]}" if len(tools) > 1 else "".join(tools)
+        return ValidationError.from_exception_data("ToolCall", [
+            {"type": "literal_error", "loc": ("name",), "input": name, "ctx": {"expected": expected}},
+        ]).json()
 
     @staticmethod
     def _validated(spec: ToolSpec, call: ToolCall) -> BaseModel:

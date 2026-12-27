@@ -17,6 +17,8 @@ from core.errors import MODEL_TIMEOUT_MESSAGE, MODEL_UNAVAILABLE_MESSAGE
 from harness.models import ModelChunk, TokenUsage, ToolCall
 from models.catalog import ModelCatalogSnapshot, ModelConfigurationError, ModelError, ProviderSnapshot
 
+UNKNOWN_TOOL_NAME = "unknown"
+
 
 class ModelTimeoutError(ModelError):
     """模型四类超时。"""
@@ -358,11 +360,12 @@ class OpenAICompatibleAdapter:
         calls = []
         for index in sorted(fragments):
             fragment = fragments[index]
+            name = self._joined(fragment["name"])
             arguments, raw_arguments = self._tool_arguments(fragment["arguments"])
             calls.append(
                 ToolCall(
                     call_id=fragment["id"] or f"call-{index}",
-                    name=fragment["name"],
+                    name=name if name.strip() else UNKNOWN_TOOL_NAME,
                     arguments=arguments,
                     raw_arguments=raw_arguments,
                 )
@@ -484,21 +487,28 @@ class OpenAICompatibleAdapter:
                     {"id": None, "name": "", "arguments": ""},
                 )
                 fragment["id"] = call.get("id") or fragment["id"]
-                function = call.get("function", {})
+                function = call.get("function") or {}
                 fragment["name"] += function.get("name") or ""
                 fragment["arguments"] += function.get("arguments") or ""
         return "".join(text_parts), "".join(reasoning_parts), has_tool
 
     @staticmethod
+    def _joined(text: str) -> str:
+        """合并被分片拆开的字符，不完整的字符替换为占位符。
+
+        :param text: 分片拼接后的文本
+        :return: 可以编码为 UTF-8 的文本
+        """
+        return text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+
+    @staticmethod
     def _tool_arguments(text: str) -> tuple[dict[str, Any], str | None]:
         """解析一次工具调用的参数文本，没有文本时视为空对象。
-
-        被分片拆开的字符先合并，不完整的字符替换为占位符。
 
         :param text: 模型输出的参数文本
         :return: （参数对象, 不能解析成对象时的原文）
         """
-        text = text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+        text = OpenAICompatibleAdapter._joined(text)
         try:
             arguments = from_json(text or "{}")
         except ValueError:

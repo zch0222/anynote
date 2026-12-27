@@ -7,6 +7,7 @@ import asyncio
 import json
 
 import httpx
+import pytest
 
 from agents import load_agent
 from core.config import HarnessRuntimeSettings
@@ -314,6 +315,42 @@ async def test_broken_argument_json_is_returned_to_model_and_corrected():
     call, observation = bodies[1]["messages"][-2:]
     assert call["tool_calls"][0]["function"]["arguments"] == "{}"
     assert "Invalid JSON: EOF while parsing an object" in observation["content"]
+    assert not any(event.type == "error" for event in events)
+
+
+@pytest.mark.parametrize(("name", "shown"), [("", "unknown"), ("find", "find")], ids=["缺失", "不存在"])
+async def test_unusable_tool_name_is_returned_to_model_and_corrected(name, shown):
+    """工具名缺失或不存在时运行继续，模型收到可用工具列表，改正后取得证据并作答。
+
+    :param name: 模型给出的工具名
+    :param shown: 用户事件和回传消息里的工具名
+    @author 称霸幼儿园
+    """
+    replies = [
+        _tool_sse(name, {"query": "笔记"}),
+        _tool_sse("search", {"query": "笔记"}),
+        'data: {"choices":[{"delta":{"content":"已找到"}}]}\n\ndata: [DONE]\n\n'.encode(),
+    ]
+    bodies = []
+
+    def model_handler(request):
+        bodies.append(json.loads(request.content))
+        return httpx.Response(200, content=replies[len(bodies) - 1])
+
+    model = OpenAICompatibleAdapter(
+        lambda timeout: httpx.AsyncClient(transport=httpx.MockTransport(model_handler), timeout=timeout)
+    )
+    run = make_run(["search"])
+    run.model_snapshot = model_snapshot()
+
+    events = await collect_events(make_harness(model, _evidence_registry()), run)
+
+    finished = [(event.data["name"], event.data["errorCategory"]) for event in events if event.type == "tool.finished"]
+    assert finished == [(shown, "NOT_FOUND"), ("search", None)]
+    assert (run.outcome, run.answer) == (RunOutcome.ANSWERED, "已找到")
+    call, observation = bodies[1]["messages"][-2:]
+    assert call["tool_calls"][0]["function"]["name"] == shown
+    assert "Input should be 'search'" in observation["content"]
     assert not any(event.type == "error" for event in events)
 
 
