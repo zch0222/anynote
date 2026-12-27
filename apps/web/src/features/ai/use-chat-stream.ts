@@ -34,6 +34,8 @@ export type StreamMessage = {
   citations?: Citation[];
   answerNotices?: AnswerNotice[];
   outcome?: string | null;
+  /** 运行失败类别；成功与取消时为空。 */
+  errorCategory?: string;
   progress?: string;
   /** 运行过程状态（思考、工具行）；hydrate 时从落库 process 恢复。 */
   process?: ProcessState;
@@ -276,6 +278,11 @@ function ensureChatStreamStore(): ChatStreamStore {
                               }
                             : {}),
                           ...(answerNotices?.success ? { answerNotices: answerNotices.data } : {}),
+                          ...(event.type === "error" &&
+                          typeof event.data.category === "string" &&
+                          event.data.category !== "CANCELLED"
+                            ? { errorCategory: event.data.category }
+                            : {}),
                           ...(event.type === "run.finished" &&
                           typeof event.data.outcome === "string"
                             ? { outcome: event.data.outcome }
@@ -517,6 +524,7 @@ function ensureChatStreamStore(): ChatStreamStore {
                       };
                     })(),
                     ...(message.outcome ? { outcome: message.outcome } : {}),
+                    ...(message.errorCategory ? { errorCategory: message.errorCategory } : {}),
                   })),
                 status: "idle",
                 error: null,

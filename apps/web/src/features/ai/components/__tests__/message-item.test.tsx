@@ -91,6 +91,40 @@ describe("MessageItem", () => {
     expect(screen.queryByRole("button", { name: "复制" })).toBeNull();
   });
 
+  /** 会话内容过长时说明原因，其他失败沿用通用提示。 */
+  it("会话内容过长时提示新建会话且不提供重试", () => {
+    const { rerender } = render(
+      <MessageItem
+        message={{
+          id: "10",
+          role: 1,
+          content: "",
+          outcome: "FAILED",
+          errorCategory: "BUDGET_CONTEXT_TOKENS",
+        }}
+      />,
+    );
+    expect(screen.getByTestId("chat-error")).toHaveTextContent(
+      "当前会话内容过长，请新建会话后继续",
+    );
+    expect(screen.queryByTestId("assistant-empty")).toBeNull();
+    expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
+
+    rerender(
+      <MessageItem
+        message={{
+          id: "10",
+          role: 1,
+          content: "",
+          outcome: "FAILED",
+          errorCategory: "MODEL_TIMEOUT",
+        }}
+      />,
+    );
+    expect(screen.getByTestId("assistant-empty")).toBeVisible();
+    expect(screen.queryByTestId("chat-error")).toBeNull();
+  });
+
   /** AI 对话正文不使用卡片容器，保持 Harness 全宽排版。 */
   it("对话助手正文不带气泡卡片样式", () => {
     const { container } = render(

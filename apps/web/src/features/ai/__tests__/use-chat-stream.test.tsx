@@ -274,6 +274,28 @@ describe("chat stream store", () => {
     expect(session?.error).toBe("服务暂时不可用，请稍后重试");
   });
 
+  it("失败类别记在助手消息上，用户取消不记", async () => {
+    streamAiSseMock.mockImplementation(async ({ onEvent }) => {
+      onEvent(event("error", { category: "BUDGET_CONTEXT_TOKENS", message: "说明" }, 1));
+      onEvent(event("run.finished", { outcome: "FAILED" }, 2));
+    });
+    await useChatStreamStore.getState().send({ key: "limit", prompt: "q" });
+    const messages = useChatStreamStore.getState().sessions.limit?.messages;
+    expect(messages?.map((message) => message.errorCategory)).toEqual([
+      undefined,
+      "BUDGET_CONTEXT_TOKENS",
+    ]);
+
+    streamAiSseMock.mockImplementation(async ({ onEvent }) => {
+      onEvent(event("error", { category: "CANCELLED", message: "说明" }, 1));
+      onEvent(event("run.finished", { outcome: "CANCELLED" }, 2));
+    });
+    await useChatStreamStore.getState().send({ key: "cancelled", prompt: "q" });
+    expect(
+      useChatStreamStore.getState().sessions.cancelled?.messages.at(-1)?.errorCategory,
+    ).toBeUndefined();
+  });
+
   it("abort 调用运行取消端点并保留已收内容", async () => {
     let finishStream: (() => void) | undefined;
     streamAiSseMock.mockImplementation(({ onEvent }) => {
@@ -474,6 +496,29 @@ describe("chat stream store", () => {
       1,
     );
     expect(useChatStreamStore.getState().sessions.c1?.messages).toHaveLength(2);
+  });
+
+  it("hydrate 恢复失败类别，没有记录时保持为空", () => {
+    useChatStreamStore.getState().hydrate(
+      "c-limit",
+      [
+        {
+          id: 1,
+          role: 1,
+          content: "",
+          citations: [],
+          answerNotices: [],
+          outcome: "FAILED",
+          errorCategory: "BUDGET_CONTEXT_TOKENS",
+        },
+        { id: 2, role: 1, content: "", citations: [], answerNotices: [], outcome: "FAILED" },
+      ],
+      1,
+    );
+
+    const messages = useChatStreamStore.getState().sessions["c-limit"]?.messages;
+    expect(messages?.[0]?.errorCategory).toBe("BUDGET_CONTEXT_TOKENS");
+    expect(messages?.[1]).not.toHaveProperty("errorCategory");
   });
 
   it("hydrate 恢复落库过程视图：耗时、工具结果条目与完整思考", () => {

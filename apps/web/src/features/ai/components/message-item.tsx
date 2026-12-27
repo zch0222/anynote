@@ -1,10 +1,12 @@
 "use client";
 
 import { type Citation, type CitationVariant, parseCitations } from "@/lib/ai/citations";
+import { CONTEXT_TOO_LONG_CATEGORY, CONTEXT_TOO_LONG_MESSAGE } from "@/lib/ai/sse";
 import { cn } from "@/lib/utils";
 import { memo } from "react";
 import type { AnswerNotice } from "../schemas";
 import type { StreamMessage } from "../use-chat-stream";
+import { ChatErrorAlert } from "./chat-error-alert";
 import { CitationAnswer } from "./citation-answer";
 import { MessageActions } from "./message-actions";
 import { ProcessArea } from "./process/process-area";
@@ -116,6 +118,8 @@ export const MessageItem = memo(function MessageItem({
           />
         ) : message.outcome === "CANCELLED" ? (
           <p className="text-sm text-label-secondary">已取消</p>
+        ) : message.errorCategory === CONTEXT_TOO_LONG_CATEGORY ? (
+          <ChatErrorAlert message={CONTEXT_TOO_LONG_MESSAGE} />
         ) : (
           <p className="text-sm text-label-secondary" data-testid="assistant-empty">
             这次没有生成内容，可以换个说法再试。

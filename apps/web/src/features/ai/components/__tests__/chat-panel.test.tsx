@@ -127,6 +127,35 @@ describe("ChatPanel", () => {
     expect(sendMock.mock.calls[0]?.[0]).toMatchObject({ key: "c1", prompt: "第二问" });
   });
 
+  /** 会话内容过长只在消息处提示一次，其他失败保留重试。 */
+  it("会话内容过长时不显示重试，其他失败仍可重试", () => {
+    const failed = { id: "a1", role: 1, content: "", outcome: "FAILED" };
+    Object.assign(session.current, {
+      messages: [
+        { id: "u1", role: 0, content: "问题" },
+        { ...failed, errorCategory: "BUDGET_CONTEXT_TOKENS" },
+      ],
+      status: "error",
+      error: "当前会话内容过长，请新建会话后继续",
+    });
+    const { rerender } = renderWithProviders(<ChatPanel sessionKey="c1" />);
+    expect(screen.getAllByText("当前会话内容过长，请新建会话后继续")).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
+
+    Object.assign(session.current, {
+      messages: [
+        { id: "u1", role: 0, content: "问题" },
+        { ...failed, errorCategory: "MODEL_TIMEOUT" },
+      ],
+      error: "模型调用超时，请稍后重试",
+    });
+    rerender(<ChatPanel sessionKey="c1" />);
+    expect(screen.getByText("模型调用超时，请稍后重试")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    expect(sendMock.mock.calls.at(-1)?.[0]).toMatchObject({ prompt: "问题" });
+    Object.assign(session.current, { error: null, status: "idle" });
+  });
+
   /** 流式期间和已取消的回答不显示重新提问。 */
   it("非完成状态不提供重新提问", () => {
     Object.assign(session.current, {

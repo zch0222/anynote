@@ -5,12 +5,14 @@ import { aiQueryKeys } from "@/features/ai/query-keys";
 import { type SendArgs, useChatSession, useChatStreamStore } from "@/features/ai/use-chat-stream";
 import { useSidePanelLink } from "@/features/side-panel/link-context";
 import type { Citation, CitationVariant } from "@/lib/ai/citations";
+import { CONTEXT_TOO_LONG_CATEGORY } from "@/lib/ai/sse";
 import { cn } from "@/lib/utils";
 import { useQueryClient } from "@tanstack/react-query";
-import { AlertCircle, ArrowDown, RotateCcw, Sparkles } from "lucide-react";
+import { ArrowDown, Sparkles } from "lucide-react";
 import dynamic from "next/dynamic";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { scopeDocId } from "../schemas";
+import { ChatErrorAlert } from "./chat-error-alert";
 import { ChatInput } from "./chat-input";
 import { MessageItem } from "./message-item";
 
@@ -221,18 +223,10 @@ export function ChatPanel({
           presentation={presentation}
         />
       ))}
-      {session.status === "error" && session.error ? (
-        <div
-          className="flex items-start gap-2 rounded-lg border border-danger/30 bg-danger/5 p-3 text-sm text-danger"
-          data-testid="chat-error"
-        >
-          <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-          <span className="flex-1">{session.error}</span>
-          <Button variant="outline" size="sm" onClick={handleRetry}>
-            <RotateCcw className="size-3.5" aria-hidden="true" />
-            重试
-          </Button>
-        </div>
+      {session.status === "error" &&
+      session.error &&
+      lastMessage?.errorCategory !== CONTEXT_TOO_LONG_CATEGORY ? (
+        <ChatErrorAlert message={session.error} onRetry={handleRetry} />
       ) : null}
     </>
   );

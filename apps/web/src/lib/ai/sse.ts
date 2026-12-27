@@ -14,10 +14,14 @@ export const aiRunEventSchema = z.object({
 });
 export type AiRunEvent = z.infer<typeof aiRunEventSchema>;
 
+/** 会话内容超过上下文上限的失败类别与提示。 */
+export const CONTEXT_TOO_LONG_CATEGORY = "BUDGET_CONTEXT_TOKENS";
+export const CONTEXT_TOO_LONG_MESSAGE = "当前会话内容过长，请新建会话后继续";
+
 const AI_RUN_ERROR_MESSAGES = new Set([
   "服务暂时不可用，请稍后重试",
   "这个问题需要的步骤超出了单次上限，可以缩小范围或拆成几个问题再试",
-  "当前会话内容过长，请新建会话后继续",
+  CONTEXT_TOO_LONG_MESSAGE,
   "模型调用超时，请稍后重试",
   "模型服务暂时不可用，请稍后重试",
   "模型没有返回内容，请重试",
