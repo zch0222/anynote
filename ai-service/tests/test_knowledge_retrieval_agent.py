@@ -59,15 +59,15 @@ def _check(
     return check_answer(run, ModelReply(text=answer, not_found=not_found), repair_exhausted)
 
 
-def test_knowledge_retrieval_agent_loads_version_seven_and_report_not_found():
-    """加载版本 7 契约、八个只读工具与无参数未找到终态。
+def test_knowledge_retrieval_agent_loads_version_eight_and_report_not_found():
+    """加载版本 8 契约、八个只读工具与无参数未找到终态。
 
     @author 称霸幼儿园
     """
     agent = load_agent("knowledge-retrieval")
 
     assert agent.name == "knowledge-retrieval"
-    assert agent.version == "7"
+    assert agent.version == "8"
     assert agent.terminal_tool == "report_not_found"
     assert agent.tools == list(KNOWLEDGE_TOOL_NAMES)
     assert agent.check is check_answer
@@ -103,6 +103,18 @@ def test_instructions_ask_to_omit_unused_tool_arguments():
     assert "不写 None、null、空字符串" in instructions
     assert "kb_grep 必须提供 ref 或 kb_id" in instructions
     assert not any(name in instructions.lower() for name in ("step-", "stepfun", "gpt", "claude", "deepseek", "qwen"))
+
+
+def test_instructions_respect_explicit_request_to_skip_retrieval():
+    """用户明确说不用查知识库时直接回答；只排除部分资料时仍要检索。
+
+    @author 称霸幼儿园
+    """
+    instructions = load_agent("knowledge-retrieval").instructions
+
+    assert "用户明确说不用查知识库" in instructions
+    assert "只排除部分资料时仍要检索其余资料" in instructions
+    assert "用户没说不用查时必须先检索" in instructions
 
 
 def test_instructions_cover_real_model_regression_rules():
