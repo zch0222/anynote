@@ -14,6 +14,7 @@ export const modelProviderSchema = z.object({
   dataEgressAllowed: z.boolean(),
   enabled: z.boolean(),
   processReasoningMaxChars: z.number().int(),
+  contextMaxTokens: z.number().int(),
   version: z.number().nullish(),
   createTime: z.string().nullish(),
   updateTime: z.string().nullish(),
@@ -39,6 +40,9 @@ export type LogicalModelConfig = z.infer<typeof logicalModelConfigSchema>
 /** 思考截断字数默认值，与数据库列默认值一致 */
 export const DEFAULT_PROCESS_REASONING_MAX_CHARS = 8000
 
+/** 上下文上限默认值，与数据库列默认值一致 */
+export const DEFAULT_CONTEXT_MAX_TOKENS = 500000
+
 export interface ProviderFormValue {
   providerKey: string
   displayName: string
@@ -49,6 +53,7 @@ export interface ProviderFormValue {
   dataEgressAllowed: boolean
   enabled: boolean
   processReasoningMaxChars: string
+  contextMaxTokens: string
 }
 
 export function emptyProviderForm(): ProviderFormValue {
@@ -62,6 +67,7 @@ export function emptyProviderForm(): ProviderFormValue {
     dataEgressAllowed: false,
     enabled: true,
     processReasoningMaxChars: String(DEFAULT_PROCESS_REASONING_MAX_CHARS),
+    contextMaxTokens: String(DEFAULT_CONTEXT_MAX_TOKENS),
   }
 }
 
@@ -76,6 +82,7 @@ export function toProviderForm(provider: ModelProvider): ProviderFormValue {
     dataEgressAllowed: provider.dataEgressAllowed,
     enabled: provider.enabled,
     processReasoningMaxChars: String(provider.processReasoningMaxChars),
+    contextMaxTokens: String(provider.contextMaxTokens),
   }
 }
 
@@ -85,6 +92,14 @@ export function parseProcessReasoningMaxChars(value: string): number | null {
   if (!/^\d+$/.test(text)) return null
   const parsed = Number(text)
   return parsed >= 500 && parsed <= 200000 ? parsed : null
+}
+
+/** 解析上下文上限，只接受 32000 到 1000000 的整数 */
+export function parseContextMaxTokens(value: string): number | null {
+  const text = value.trim()
+  if (!/^\d+$/.test(text)) return null
+  const parsed = Number(text)
+  return parsed >= 32000 && parsed <= 1000000 ? parsed : null
 }
 
 export function isValidProviderBaseUrl(value: string): boolean {
@@ -117,6 +132,9 @@ export function validateProviderForm(value: ProviderFormValue, creating: boolean
   if (parseProviderModels(value.models).length === 0) return '至少填写一个模型标识'
   if (parseProcessReasoningMaxChars(value.processReasoningMaxChars) === null) {
     return '思考截断字数需在 500 到 200000 之间'
+  }
+  if (parseContextMaxTokens(value.contextMaxTokens) === null) {
+    return '上下文上限需在 32000 到 1000000 之间'
   }
   return null
 }

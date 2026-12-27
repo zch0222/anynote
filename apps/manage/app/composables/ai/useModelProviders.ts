@@ -7,6 +7,7 @@ import { aiClient } from '~/lib/api/client'
 import { queryKeys } from '~/lib/api/query-keys'
 import {
   modelProviderListSchema,
+  parseContextMaxTokens,
   parseProcessReasoningMaxChars,
   parseProviderModels,
   type ProviderFormValue,
@@ -35,6 +36,7 @@ function formToBody(value: ProviderFormValue) {
     dataEgressAllowed: value.dataEgressAllowed,
     enabled: value.enabled,
     processReasoningMaxChars: parseProcessReasoningMaxChars(value.processReasoningMaxChars) ?? 0,
+    contextMaxTokens: parseContextMaxTokens(value.contextMaxTokens) ?? 0,
   }
 }
 

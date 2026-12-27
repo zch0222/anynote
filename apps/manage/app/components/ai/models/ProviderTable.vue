@@ -20,6 +20,7 @@ const columns = [
   { accessorKey: 'models', header: '模型' },
   { accessorKey: 'dataEgressAllowed', header: '数据出境' },
   { accessorKey: 'processReasoningMaxChars', header: '思考截断' },
+  { accessorKey: 'contextMaxTokens', header: '上下文上限' },
   { accessorKey: 'enabled', header: '状态' },
   { accessorKey: 'updateTime', header: '更新时间' },
   { id: 'actions', header: '操作' },
@@ -67,6 +68,9 @@ void props
     </template>
     <template #processReasoningMaxChars-cell="{ row }">
       {{ row.original.processReasoningMaxChars }}
+    </template>
+    <template #contextMaxTokens-cell="{ row }">
+      {{ row.original.contextMaxTokens }}
     </template>
     <template #enabled-cell="{ row }">
       <UBadge size="sm" variant="subtle" :color="row.original.enabled ? 'success' : 'neutral'">

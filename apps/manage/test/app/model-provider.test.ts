@@ -7,6 +7,7 @@ import {
   emptyProviderForm,
   findLogicalReferencers,
   isValidProviderBaseUrl,
+  parseContextMaxTokens,
   parseEmbeddingDimensions,
   parseProcessReasoningMaxChars,
   parseProviderModels,
@@ -26,6 +27,7 @@ function provider(overrides: Partial<ModelProvider> = {}): ModelProvider {
     dataEgressAllowed: true,
     enabled: true,
     processReasoningMaxChars: 8000,
+    contextMaxTokens: 500000,
     ...overrides,
   }
 }
@@ -68,6 +70,15 @@ describe('validateProviderForm', () => {
     expect(validateProviderForm({ ...base, processReasoningMaxChars: '200001' }, true)).toBe('思考截断字数需在 500 到 200000 之间')
     expect(validateProviderForm({ ...base, processReasoningMaxChars: 'abc' }, true)).toBe('思考截断字数需在 500 到 200000 之间')
   })
+
+  it('上下文上限越界或不是整数', () => {
+    const base = { ...emptyProviderForm(), providerKey: 'v', displayName: 'x', baseUrl: 'https://a.com', apiKey: 'k', models: 'm' }
+    for (const contextMaxTokens of ['31999', '1000001', '', 'abc', '50000.5']) {
+      expect(validateProviderForm({ ...base, contextMaxTokens }, true)).toBe('上下文上限需在 32000 到 1000000 之间')
+    }
+    expect(validateProviderForm({ ...base, contextMaxTokens: '32000' }, true)).toBeNull()
+    expect(validateProviderForm({ ...base, contextMaxTokens: '1000000' }, true)).toBeNull()
+  })
 })
 
 describe('解析纯函数', () => {
@@ -77,6 +88,14 @@ describe('解析纯函数', () => {
     expect(parseProcessReasoningMaxChars(' 8000 ')).toBe(8000)
     expect(parseProcessReasoningMaxChars('0')).toBeNull()
     expect(parseProcessReasoningMaxChars('1.5')).toBeNull()
+  })
+
+  it('parseContextMaxTokens 边界', () => {
+    expect(parseContextMaxTokens('32000')).toBe(32000)
+    expect(parseContextMaxTokens(' 1000000 ')).toBe(1000000)
+    expect(parseContextMaxTokens('31999')).toBeNull()
+    expect(parseContextMaxTokens('1000001')).toBeNull()
+    expect(parseContextMaxTokens('5e5')).toBeNull()
   })
 
   it('isValidProviderBaseUrl 仅放行 http/https', () => {
@@ -100,6 +119,11 @@ describe('解析纯函数', () => {
 
   it('toProviderForm 不回显 apiKey', () => {
     expect(toProviderForm(provider()).apiKey).toBe('')
+  })
+
+  it('上下文上限新增时预填 500000，编辑时回填已保存的值', () => {
+    expect(emptyProviderForm().contextMaxTokens).toBe('500000')
+    expect(toProviderForm(provider({ contextMaxTokens: 128000 })).contextMaxTokens).toBe('128000')
   })
 })
 

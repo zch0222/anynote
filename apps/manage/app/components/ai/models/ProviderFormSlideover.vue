@@ -107,6 +107,14 @@ function submit() {
           <UInput v-model="form.processReasoningMaxChars" class="w-full" inputmode="numeric" />
         </UFormField>
 
+        <UFormField
+          label="上下文上限 token（32000–1000000）"
+          help="单次请求发给模型的最大 token 数，不能超过所选模型的真实上下文长度"
+          required
+        >
+          <UInput v-model="form.contextMaxTokens" class="w-full" inputmode="numeric" />
+        </UFormField>
+
         <div class="flex items-center justify-between">
           <span class="text-sm text-default">允许数据出境</span>
           <USwitch v-model="form.dataEgressAllowed" />
