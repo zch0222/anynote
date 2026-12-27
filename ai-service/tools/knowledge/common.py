@@ -15,6 +15,7 @@ from retrieval.search import HybridSearcher
 from retrieval.session import RetrievalSession, RetrievalSessionStore
 
 MAX_CONTENT_PAGES = 100
+SUBMISSION_STATUS_TEXT = {0: "未提交", 1: "已提交", 2: "无需提交", 3: "被退回"}
 COUNT_LABELS = {"note": "笔记", "doc": "资料", "mooc": "慕课", "task": "任务"}
 # 返回列表的知识工具声明的结果完整展示长度，覆盖各工具默认的一页：标题 18 字左右时，
 # kb_outline 默认 50 个节点约 8000 字、kb_query 默认 20 行约 4400 字。更大的页由 Harness 保留元数据，
@@ -88,6 +89,19 @@ def counts_summary(counts: dict[str, int]) -> str:
     known = [f"{label} {counts[key]}" for key, label in COUNT_LABELS.items() if key in counts]
     other = [f"{key} {value}" for key, value in counts.items() if key not in COUNT_LABELS]
     return " · ".join(known + other)
+
+
+def submission_status(attributes: dict[str, Any]) -> dict[str, Any]:
+    """取出任务提交状态，并为已知状态附上文字含义。
+
+    :param attributes: note 返回的任务专用字段
+    :return: 状态字段；没有提交状态时为空字典
+    """
+    if "submissionStatus" not in attributes:
+        return {}
+    status = attributes["submissionStatus"]
+    text = SUBMISSION_STATUS_TEXT.get(status)
+    return {"submissionStatus": status, **({"submissionStatusText": text} if text else {})}
 
 
 def register_row(

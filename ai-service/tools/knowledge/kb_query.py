@@ -8,7 +8,7 @@ from typing import Any
 from harness.action.policy import BoundAction
 from harness.action.registry import ToolOutput, ToolSpec
 from tools.knowledge.args import KbQueryArgs
-from tools.knowledge.common import RESULT_FULL_CHARS, KnowledgeToolContext, dumps, register_row
+from tools.knowledge.common import RESULT_FULL_CHARS, KnowledgeToolContext, dumps, register_row, submission_status
 
 NAME = "kb_query"
 SUMMARY = "查询知识库清单"
@@ -61,7 +61,7 @@ def build(context: KnowledgeToolContext) -> ToolSpec:
                 "title": row.title,
                 "createTime": row.create_time,
                 "updateTime": row.update_time,
-                "attributes": row.attributes,
+                "attributes": {**row.attributes, **submission_status(row.attributes)},
             }
             item = register_row(
                 session,

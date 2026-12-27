@@ -14,7 +14,14 @@ from retrieval.models import NOT_FOUND_MESSAGE, AuthorizationItem, KnowledgeScop
 from retrieval.session import RetrievalSession
 from retrieval.text import extract_note_links
 from tools.knowledge.args import KbRelatedArgs
-from tools.knowledge.common import RESULT_FULL_CHARS, KnowledgeToolContext, dumps, full_text_lines, register_row
+from tools.knowledge.common import (
+    RESULT_FULL_CHARS,
+    KnowledgeToolContext,
+    dumps,
+    full_text_lines,
+    register_row,
+    submission_status,
+)
 from tools.knowledge.kb_outline import cite_node, filter_ordinary, ref_id
 
 NAME = "kb_related"
@@ -219,22 +226,24 @@ async def _submission(citer: _Citer, ref: str) -> list[dict[str, Any]]:
     note_id = row.attributes.get("submissionNoteId")
     if not note_id:
         return []
-    items = await _readable_refs(session, [(f"note:{note_id}", None)])
-    return [
-        citer.entry(
+    entries = []
+    for item in await _readable_refs(session, [(f"note:{note_id}", None)]):
+        note = await session.call_note(session.knowledge.content(session.access_token, {"ref": item.ref}))
+        entries.append(citer.entry(
             {
                 "ref": item.ref,
+                "title": note.title,
                 "kbId": item.kb_id,
                 "noteHistoryId": row.attributes.get("noteHistoryId"),
                 "submitTime": row.attributes.get("submitTime"),
-                "submissionStatus": row.attributes.get("submissionStatus"),
+                **submission_status(row.attributes),
             },
             ref=item.ref,
+            title=note.title,
             kb_id=item.kb_id,
             permission_basis=item.permission_basis,
-        )
-        for item in items
-    ]
+        ))
+    return entries
 
 
 async def _links(citer: _Citer, origin: AuthorizationItem) -> list[dict[str, Any]]:

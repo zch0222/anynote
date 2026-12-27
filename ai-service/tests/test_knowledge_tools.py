@@ -848,6 +848,50 @@ async def test_outline_admin_default_filters_entity_nodes():
     assert [node["ref"] for node in _payload(result)["nodes"]] == ["note:1"]
 
 
+@pytest.mark.parametrize(
+    ("status", "text"), [(0, "未提交"), (1, "已提交"), (2, "无需提交"), (3, "被退回"), (9, None), (None, None)],
+)
+async def test_my_tasks_explain_submission_status(status, text):
+    """复现：任务提交状态只有数字时，模型会把无需提交误读成未提交。
+
+    @author 称霸幼儿园
+    """
+    client = FakeKnowledgeClient()
+    client.allow("task:4")
+    client.allow("note:8")
+    client.contents["note:8"] = [ContentResult(ref="note:8", title="本周复习提交", content="# 复习总结提交")]
+    client.query_result = QueryResult(rows=[QueryRow(ref="task:4", entityType="task", kbId=1, title="任务", attributes={
+        "submissionStatus": status, "submissionNoteId": 8})])
+    registry, _store = make_toolkit(client, FakeIndexReader())
+    run = make_tool_run()
+
+    listed = await _call(registry, run, "kb_query", {"entity": "task", "query_name": "MY_TASKS"})
+    related = await _call(registry, run, "kb_related", {"ref": "task:4", "relation": "submission"})
+
+    for entry in (_payload(listed)["rows"][0]["attributes"], _payload(related)["related"][0]):
+        assert entry["submissionStatus"] == status
+        assert entry.get("submissionStatusText") == text
+
+
+async def test_related_submission_returns_note_title():
+    """复现：提交记录不带标题时，模型会用正文一级标题代替笔记标题。
+
+    @author 称霸幼儿园
+    """
+    client = FakeKnowledgeClient()
+    client.allow("task:4")
+    client.allow("note:8")
+    client.contents["note:8"] = [ContentResult(ref="note:8", title="本周复习提交", content="# 复习总结提交")]
+    client.query_result = QueryResult(rows=[QueryRow(ref="task:4", kbId=1, attributes={
+        "submissionNoteId": 8, "submissionStatus": 1})])
+    registry, _store = make_toolkit(client, FakeIndexReader())
+
+    result = await _call(registry, make_tool_run(), "kb_related", {"ref": "task:4", "relation": "submission"})
+
+    assert _payload(result)["related"][0]["title"] == "本周复习提交"
+    assert result.evidence[0].title == "本周复习提交"
+
+
 async def test_related_attachments_submission_links_and_siblings():
     """关系遍历覆盖附属内容、我的提交、正文链接与同库实体，结果均经可读性确认。"""
     client = FakeKnowledgeClient()
@@ -865,6 +909,7 @@ async def test_related_attachments_submission_links_and_siblings():
         "transcript", "mooc_item:5#transcript", "transcript")
     assert transcript.structured is True
 
+    client.contents["note:8"] = [ContentResult(ref="note:8", title="笔记八", content="正文")]
     client.query_result = QueryResult(rows=[QueryRow(ref="task:4", kbId=1, attributes={
         "submissionNoteId": 8, "noteHistoryId": 30, "submissionStatus": 1})])
     submission = await _call(registry, run, "kb_related", {"ref": "task:4", "relation": "submission"})
