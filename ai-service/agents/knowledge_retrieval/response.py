@@ -26,10 +26,13 @@ def check_answer(run: RunContext, reply: ModelReply, repair_exhausted: bool = Fa
         return _empty_answer(run, parsed, repair_exhausted)
     evidence = run.workspace.evidence
     if not evidence and run.tool_calls > 0:
+        notices = ["UNSOURCED"]
+        if parsed.indices:
+            notices.append("CITATIONS_REMOVED")
         return Verdict(
             outcome=RunOutcome.NOT_FOUND,
             answer=answer,
-            answer_notices=["UNSOURCED"],
+            answer_notices=notices,
             diagnostics=diagnostics,
         )
     if not evidence:
@@ -115,10 +118,7 @@ def _repair_hint(issues: list[VerificationIssue], evidence: list[EvidenceItem]) 
         if issue.code == "INVALID_CITATION":
             lines.extend(f"- [{index}] 不存在：本次运行没有证据 E{index}，请删除或改成正确的编号。" for index in issue.indices)
         elif issue.code == "MISSING_CITATION":
-            available = "、".join(
-                f"[{item.evidence_id[1:]}] {item.source_type}「{item.title or item.source_id}」"
-                for item in evidence[:10]
-            )
+            available = "、".join(f"[{item.evidence_id[1:]}]" for item in evidence[:10])
             if len(evidence) > 10:
                 available += f"；共 {len(evidence)} 条证据，仅列前 10 条"
             lines.append(f"- 回答用到了工具结果，但没有标注来源。可以引用的证据：{available}。在用到对应证据的句子后写 [n]。")

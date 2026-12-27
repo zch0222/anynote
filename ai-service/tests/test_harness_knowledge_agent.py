@@ -968,8 +968,10 @@ def test_repair_hint_limits_available_evidence_to_ten_and_reports_total():
         evidence,
     )
 
-    assert "[10] note「笔记 10」" in hint
+    assert "[10]" in hint
     assert "[11]" not in hint
+    assert "note「" not in hint
+    assert "笔记 10" not in hint
     assert "共 11 条证据，仅列前 10 条" in hint
 
 
