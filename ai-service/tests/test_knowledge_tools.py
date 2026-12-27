@@ -7,6 +7,7 @@ import json
 
 import pytest
 from elastic_transport import ConnectionError as TransportConnectionError
+from pydantic import ValidationError
 
 from agents.knowledge_retrieval.response import check_answer
 from clients._internal import InternalServiceError
@@ -46,6 +47,12 @@ from tests.knowledge_fakes import (
     snapshot,
 )
 from tools.knowledge import KNOWLEDGE_TOOL_NAMES
+from tools.knowledge.args import (
+    SUBTYPE_REF_MESSAGE,
+    KbGrepArgs,
+    KbReadArgs,
+    KbRelatedArgs,
+)
 from tools.knowledge.common import RESULT_FULL_CHARS
 
 EXPECTED_SUMMARIES = {
@@ -436,6 +443,67 @@ async def test_read_rejects_mixed_ranges():
     registry, _store = make_toolkit(FakeKnowledgeClient(), FakeIndexReader())
     result = await _call(registry, make_tool_run(), "kb_read", {"ref": "note:1", "heading": "a", "start_line": 1})
     assert result.error_category == ActionErrorCategory.INVALID_ARGUMENTS
+
+
+@pytest.mark.parametrize("subtype", ["transcript", "summary", "None"])
+@pytest.mark.parametrize(("name", "arguments"), [
+    ("kb_grep", {"pattern": "abc"}),
+    ("kb_read", {}),
+    ("kb_related", {"relation": "links"}),
+])
+async def test_subtype_on_non_video_ref_explains_how_to_fix(name, arguments, subtype):
+    """非视频条目带附属类型时，错误指向该参数并说明应去掉，不再请求 note。
+
+    :param name: 工具名
+    :param arguments: 除引用与附属类型外的参数
+    :param subtype: 误传的附属类型
+    @author 称霸幼儿园
+    """
+    client = FakeKnowledgeClient()
+    client.allow("note:1")
+    registry, _store = make_toolkit(client, FakeIndexReader())
+
+    result = await _call(registry, make_tool_run(), name, {**arguments, "ref": "note:1", "subtype": subtype})
+
+    assert result.error_category == ActionErrorCategory.INVALID_ARGUMENTS
+    errors = json.loads(result.content)
+    assert [(item["loc"], item["input"], item["msg"]) for item in errors] == [
+        (["subtype"], subtype, f"Value error, {SUBTYPE_REF_MESSAGE}")
+    ]
+    assert client.calls == []
+
+
+@pytest.mark.parametrize("arguments", [
+    {"ref": "mooc_item:5", "subtype": "transcript"},
+    {"ref": "mooc_item:5", "subtype": None},
+    {"ref": "note:1", "subtype": None},
+    {"ref": "note:1"},
+])
+def test_subtype_check_accepts_video_items_and_omitted_subtype(arguments):
+    """视频条目可带附属类型，其他引用不带附属类型时照常通过校验。
+
+    :param arguments: 合法参数
+    @author 称霸幼儿园
+    """
+    assert KbReadArgs.model_validate(arguments).ref == arguments["ref"]
+    assert KbGrepArgs.model_validate({"pattern": "a", **arguments}).ref == arguments["ref"]
+    assert KbRelatedArgs.model_validate({"relation": "links", **arguments}).ref == arguments["ref"]
+
+
+@pytest.mark.parametrize(("arguments", "expected"), [
+    ({"ref": "mooc_item:5", "subtype": "None"}, ["literal_error"]),
+    ({"ref": "note", "subtype": "transcript"}, ["string_pattern_mismatch"]),
+])
+def test_subtype_check_leaves_other_argument_errors_unchanged(arguments, expected):
+    """附属类型取值或引用格式本身不合法时仍返回原有的字段错误。
+
+    :param arguments: 不合法参数
+    :param expected: 预期错误类型
+    @author 称霸幼儿园
+    """
+    with pytest.raises(ValidationError) as error:
+        KbReadArgs.model_validate(arguments)
+    assert [item["type"] for item in error.value.errors()] == expected
 
 
 async def test_grep_single_entity_reads_all_pages():

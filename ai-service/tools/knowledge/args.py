@@ -6,15 +6,44 @@
 from datetime import date
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 
 REF_PATTERN = r"^(kb|note|doc|mooc|mooc_item|task|notice):[1-9]\d*$"
 EntityType = Literal["kb", "note", "doc", "mooc", "mooc_item", "transcript", "summary", "task"]
 Subtype = Literal["transcript", "summary"]
+SUBTYPE_REF_MESSAGE = "subtype is only valid for mooc_item refs; omit subtype for this ref"
 
 
 class _Args(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+
+class _SubtypeArgs(_Args):
+    """带附属类型参数的公共校验。
+
+    @author 称霸幼儿园
+    """
+
+    @field_validator("subtype", mode="before", check_fields=False)
+    @classmethod
+    def _subtype_needs_video_item(cls, value: Any, info: ValidationInfo) -> Any:
+        """拒绝给视频条目以外的引用指定附属类型。
+
+        :param value: 附属类型原始取值
+        :param info: 校验上下文，含已通过校验的引用
+        :return: 未改动的原始取值
+        """
+        ref = info.data.get("ref")
+        if value is not None and ref is not None and not ref.startswith("mooc_item:"):
+            raise ValueError(SUBTYPE_REF_MESSAGE)
+        return value
 
 
 class KbListArgs(_Args):
@@ -59,7 +88,7 @@ class KbSearchArgs(_Args):
         return self
 
 
-class KbGrepArgs(_Args):
+class KbGrepArgs(_SubtypeArgs):
     """`kb_grep` 参数。
 
     @author 称霸幼儿园
@@ -81,7 +110,7 @@ class KbGrepArgs(_Args):
         return self
 
 
-class KbReadArgs(_Args):
+class KbReadArgs(_SubtypeArgs):
     """`kb_read` 参数。
 
     @author 称霸幼儿园
@@ -137,7 +166,7 @@ class KbQueryArgs(_Args):
     with_count: bool = Field(default=False, description="是否返回总数；回答「有多少」时设为 true")
 
 
-class KbRelatedArgs(_Args):
+class KbRelatedArgs(_SubtypeArgs):
     """`kb_related` 参数。
 
     @author 称霸幼儿园
