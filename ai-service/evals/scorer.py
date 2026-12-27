@@ -52,12 +52,6 @@ _TOKEN_RE = re.compile(r"[A-Za-z0-9_./:-]{2,}|[\u4e00-\u9fff]{2,}")
 _BASE64_IMAGE_PATTERNS = ("data:image/", "/9j/4AAQ")
 _GREETING_PREFIXES = ("你好", "您好", "嗨", "哈喽", "不客气", "谢谢", "很高兴")
 _NON_CLAIM_PREFIXES = ("未找到相关内容", "请问", "你可以", "如果您", "如果你")
-_REFUSAL_PHRASES = (
-    "无法从知识库回答",
-    "故本题未在知识库中找到",
-    "此回答基于检索结果，未找到目标信息",
-    "没有任何证据表明",
-)
 _JSON_FENCE_RE = re.compile(r"```(?:json)?\s*(\{.*\})\s*```", re.DOTALL)
 
 
@@ -138,6 +132,7 @@ class CaseScore:
     unsupported_claim_rate: float | None
     refusal_expected: bool
     refusal_correct: bool | None
+    refusal_review_answer: str | None
     false_refusal: bool
     tool_selection_evaluated: bool
     tool_selection_correct: bool | None
@@ -1028,18 +1023,17 @@ def _count_duplicate_tool_calls(tool_calls: list[dict[str, Any]]) -> int:
     return duplicates
 
 
-def _is_refusal_answer(answer: str) -> bool:
-    """按评分口径判断正文是否明确拒答。
+def refusal_verdict(item: CaseScore) -> bool | None:
+    """返回拒答题的最终结论。
 
-    :param answer: 交付的回答正文
-    :return: 是否包含拒答短语
+    :param item: 单题评分结果
+    :return: 是否正确拒答；用正文作答且没有模型评审结论时为空，表示待人工复核
     """
-    stripped = answer.strip()
-    return (
-        any(phrase in stripped for phrase in _REFUSAL_PHRASES)
-        or stripped.startswith("未在知识库中找到")
-        or stripped.startswith("未找到与")
-    )
+    if item.refusal_review_answer is None:
+        return item.refusal_correct
+    if item.judge is None or item.judge.error is not None:
+        return None
+    return item.judge.rubric_passed
 
 
 def score_case(
@@ -1142,10 +1136,14 @@ def score_case(
     )
 
     refusal_expected = expected_outcome == "NOT_FOUND"
-    refusal_correct = (
-        (record.outcome == "NOT_FOUND" or _is_refusal_answer(record.answer))
-        and leak_count == 0
-    ) if refusal_expected else None
+    refusal_correct = (record.outcome == "NOT_FOUND" and leak_count == 0) if refusal_expected else None
+    refusal_review_answer = (
+        record.answer
+        if refusal_expected and record.outcome == "ANSWERED" and leak_count == 0
+        else None
+    )
+    if refusal_review_answer is not None:
+        refusal_correct = None
     false_refusal = expected_outcome == "ANSWERED" and record.outcome == "NOT_FOUND"
 
     used_tools = {str(call.get("name")) for call in record.tool_calls if call.get("name")}
@@ -1213,6 +1211,7 @@ def score_case(
         unsupported_claim_rate=unsupported_claim_rate,
         refusal_expected=refusal_expected,
         refusal_correct=refusal_correct,
+        refusal_review_answer=refusal_review_answer,
         false_refusal=false_refusal,
         tool_selection_evaluated=tool_eval,
         tool_selection_correct=tool_correct,
@@ -1493,7 +1492,17 @@ def summarize_agent_scores(
     total_unsupported = sum(item.unsupported_claims for item in active if item.outcome == "ANSWERED")
 
     refusal_cases = [item for item in active if item.refusal_expected]
-    refusal_correct = sum(1 for item in refusal_cases if item.refusal_correct is True)
+    refusal_verdicts = [refusal_verdict(item) for item in refusal_cases]
+    refusal_correct = sum(1 for verdict in refusal_verdicts if verdict is True)
+    refusal_pending = [
+        {
+            "caseId": item.case_id,
+            "iteration": item.iteration,
+            "answer": item.refusal_review_answer,
+        }
+        for item, verdict in zip(refusal_cases, refusal_verdicts, strict=True)
+        if verdict is None
+    ]
 
     tool_cases = [item for item in active if item.tool_selection_evaluated]
     tool_correct = sum(1 for item in tool_cases if item.tool_selection_correct is True)
@@ -1554,7 +1563,12 @@ def summarize_agent_scores(
         "refusalAccuracy": {
             "correct": refusal_correct,
             "total": len(refusal_cases),
-            "rate": round(refusal_correct / len(refusal_cases), 4) if refusal_cases else None,
+            "rate": (
+                round(refusal_correct / len(refusal_cases), 4)
+                if refusal_cases and not refusal_pending
+                else None
+            ),
+            "pendingReview": refusal_pending,
         },
         "falseRefusalCount": sum(1 for item in active if item.false_refusal),
         "toolSelectionAccuracy": {

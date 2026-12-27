@@ -848,3 +848,91 @@ async def test_run_offline_case_validates_read_max_chars_via_override(monkeypatc
     assert captured["snapshot"].retrieval.read_max_chars == 2000
     assert captured["snapshot"] is not snapshot
     assert snapshot.retrieval.read_max_chars == 5000
+
+
+async def test_offline_my_tasks_uses_java_statuses_and_submission_filter():
+    """离线任务查询使用 Java 状态值，并按提交状态过滤所有者和成员结果。
+
+    @author 称霸幼儿园
+    """
+    env = OfflineCorpusEnv.from_corpus(load_corpus(EVALS / "corpus_v2.json"))
+
+    async def query(persona: str, status: str | None = None):
+        knowledge, _index, _files = env.build_clients(persona)
+        filters = {"submissionStatus": status} if status else {}
+        return await knowledge.query("token", {
+            "entity": "task",
+            "queryName": "MY_TASKS",
+            "filters": filters,
+            "withCount": True,
+            "limit": 20,
+        })
+
+    alice_all = await query("alice")
+    alice_pending = await query("alice", "NOT_SUBMITTED")
+    bob_all = await query("bob")
+    bob_pending = await query("bob", "NOT_SUBMITTED")
+    charlie_all = await query("charlie")
+    charlie_pending = await query("charlie", "NOT_SUBMITTED")
+
+    assert [row.attributes["submissionStatus"] for row in alice_all.rows] == [2, 2]
+    assert alice_pending.rows == [] and alice_pending.count == 0
+    assert [row.attributes["submissionStatus"] for row in bob_all.rows] == [1, 0]
+    assert [row.ref for row in bob_pending.rows] == [env.key_to_ref["a_task_pending"]]
+    assert bob_pending.rows[0].attributes["submissionStatus"] == 0
+    assert [row.attributes["submissionStatus"] for row in charlie_all.rows] == [0, 0]
+    assert [row.ref for row in charlie_pending.rows] == [row.ref for row in charlie_all.rows]
+
+
+@pytest.mark.parametrize("filtered", [True, False])
+async def test_no_pending_tasks_standard_answer_scores_for_either_query_shape(filtered):
+    """所有者带过滤和不带过滤时的如实回答都通过该题评分。
+
+    @author 称霸幼儿园
+    """
+    env = OfflineCorpusEnv.from_corpus(load_corpus(EVALS / "corpus_v2.json"))
+    case = _cases_by_id()["agent-no-pending-tasks"]
+    filters = {"submissionStatus": "NOT_SUBMITTED"} if filtered else {}
+    answer = "没有未交任务。" if filtered else "没有未交任务，两个任务都无需提交[1][2]。"
+    model = ScriptedModel([
+        _tool("tasks", "kb_query", {
+            "entity": "task", "query_name": "MY_TASKS", "filters": filters, "with_count": True,
+        }),
+        _text(answer),
+    ])
+
+    record, score = await run_offline_case(env, case, model, token_counter=CharacterCounter())
+
+    assert record.outcome == ("NOT_FOUND" if filtered else "ANSWERED")
+    assert score.outcome_correct is True
+    assert score.notices_correct is True
+    assert score.point_coverage == 1.0
+    assert score.permission_leak_count == 0
+    if not filtered:
+        assert score.citation_valid_rate == 1.0
+
+
+async def test_my_tasks_member_standard_answer_does_not_regress():
+    """成员按未提交过滤后仍能准确回答原有任务题。
+
+    @author 称霸幼儿园
+    """
+    env = OfflineCorpusEnv.from_corpus(load_corpus(EVALS / "corpus_v2.json"))
+    case = _cases_by_id()["agent-my-tasks"]
+    model = ScriptedModel([
+        _tool("tasks", "kb_query", {
+            "entity": "task",
+            "query_name": "MY_TASKS",
+            "filters": {"submissionStatus": "NOT_SUBMITTED"},
+            "with_count": True,
+        }),
+        _text("还有《完成索引压测报告》未提交[1]。"),
+    ])
+
+    _record, score = await run_offline_case(env, case, model, token_counter=CharacterCounter())
+
+    assert score.outcome_correct is True
+    assert score.notices_correct is True
+    assert score.point_coverage == 1.0
+    assert score.citation_valid_rate == 1.0
+    assert score.permission_leak_count == 0

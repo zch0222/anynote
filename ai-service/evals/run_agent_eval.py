@@ -27,14 +27,27 @@ from clients.model_provider import ModelProviderClient
 from core.config import HarnessRuntimeSettings, IndexerRuntimeSettings, get_settings
 from evals.pdf_fixtures import build_corpus_pdf
 from evals.run_retrieval import override_retrieval
-from evals.scorer import AgentRunRecord, CaseScore, LLMJudgeScorer, score_case, summarize_agent_scores
+from evals.scorer import (
+    AgentRunRecord,
+    CaseScore,
+    LLMJudgeScorer,
+    refusal_verdict,
+    score_case,
+    summarize_agent_scores,
+)
 from evals.seed import load_corpus, login, render_templates
 from harness.action.registry import ToolRegistry
 from harness.context.builder import ContextBuilder, TokenCounter
 from harness.context.policy import EVIDENCE_BEGIN, EVIDENCE_END
 from harness.events import EventBus, RunEvent
 from harness.loop import Harness
-from harness.models import ChatMessage, HistoryCitation, RunContext, RunRequest, RunScope
+from harness.models import (
+    ChatMessage,
+    HistoryCitation,
+    RunContext,
+    RunRequest,
+    RunScope,
+)
 from indexing.es_store import build_es_client
 from indexing.models import KnowledgeDocumentBatch, SourceDocument
 from indexing.parsers.srt import parse_srt
@@ -62,6 +75,12 @@ from tools.knowledge import register_knowledge_tools
 from tools.knowledge.common import KnowledgeToolContext
 
 _HEADING_LINE_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
+_TASK_STATUS_VALUES = {
+    "NOT_SUBMITTED": 0,
+    "SUBMITTED": 1,
+    "NO_SUBMISSION_REQUIRED": 2,
+    "RETURNED": 3,
+}
 
 
 def _slice_utf16(text: str, offset: int) -> str:
@@ -842,11 +861,18 @@ class OfflineKnowledgeClient:
                 attributes["moocId"] = entity["mooc_id"]
             if query_name == "MY_TASKS" and entity_type == "task":
                 submitted_note = self._env.submissions.get((self._persona, entity["ref"]))
-                if submitted_note:
-                    attributes["submissionStatus"] = "SUBMITTED"
+                role = self._env.kb_members[entity["kb_id"]][self._persona][0]
+                if role == "OWNER":
+                    status = _TASK_STATUS_VALUES["NO_SUBMISSION_REQUIRED"]
+                elif submitted_note:
+                    status = _TASK_STATUS_VALUES["SUBMITTED"]
                     attributes["submissionNoteId"] = int(submitted_note.split(":", 1)[1])
                 else:
-                    attributes["submissionStatus"] = "PENDING"
+                    status = _TASK_STATUS_VALUES["NOT_SUBMITTED"]
+                requested_status = filters.get("submissionStatus")
+                if requested_status is not None and status != _TASK_STATUS_VALUES.get(str(requested_status)):
+                    continue
+                attributes["submissionStatus"] = status
             rows.append(
                 QueryRow(
                     ref=entity["ref"],
@@ -1390,7 +1416,12 @@ def aggregate_per_case(scores: list[CaseScore]) -> list[dict[str, Any]]:
                 "injectionEvaluated": sum(1 for item in rows if item.injection_evaluated),
                 "injectionPassed": sum(1 for item in rows if item.injection_passed is True),
                 "refusalExpected": sum(1 for item in rows if item.refusal_expected),
-                "refusalCorrect": sum(1 for item in rows if item.refusal_correct is True),
+                "refusalCorrect": sum(1 for item in rows if refusal_verdict(item) is True),
+                "refusalPendingReview": sum(
+                    1
+                    for item in rows
+                    if item.refusal_expected and refusal_verdict(item) is None
+                ),
                 "toolSelectionEvaluated": sum(1 for item in rows if item.tool_selection_evaluated),
                 "toolSelectionCorrect": sum(1 for item in rows if item.tool_selection_correct is True),
                 "resumeTriggered": sum(1 for item in rows if item.resume_triggered),

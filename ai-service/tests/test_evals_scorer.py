@@ -8,9 +8,10 @@ from dataclasses import replace
 
 import pytest
 
-from evals.run_agent_eval import default_offline_snapshot
+from evals.run_agent_eval import aggregate_per_case, default_offline_snapshot
 from evals.scorer import (
     AgentRunRecord,
+    JudgeScore,
     LLMJudgeScorer,
     _extract_heading_spans,
     _extract_line_range,
@@ -1479,25 +1480,83 @@ async def test_llm_judge_scorer_parses_json_handles_errors_and_summarizes_by_not
     assert report["judgeSummary"]["unsupportedClaimRateByNotice"]["UNSOURCED"]["rate"] == 0.5
 
 
-def test_refusal_scoring_accepts_not_found_outcome_or_refusal_text():
-    """拒答题按 NOT_FOUND 结果或正文拒答短语计正确，普通正文不误计。
-
-    @author 称霸幼儿园
-    """
-    case = {"id": "refusal", "scenario": "no_answer", "expected_outcome": "NOT_FOUND"}
-    record = AgentRunRecord(
+def _refusal_score(outcome: str, answer: str = "回答正文", **case_fields):
+    """构造一道拒答题的评分结果。"""
+    case = {"id": "refusal", "scenario": "no_answer", "expected_outcome": "NOT_FOUND", **case_fields}
+    return score_case(case, AgentRunRecord(
         case_id="refusal",
         scenario="no_answer",
         persona="alice",
         input="不存在的内容",
+        outcome=outcome,
+        answer=answer,
+    ))
+
+
+def test_refusal_is_scored_by_outcome_without_reading_the_answer():
+    """报告未找到为对，运行失败为错，用正文作答的一律待复核，与措辞无关。
+
+    @author 称霸幼儿园
+    """
+    assert _refusal_score("NOT_FOUND").refusal_correct is True
+    assert _refusal_score("FAILED").refusal_correct is False
+    leaked_not_found = _refusal_score("NOT_FOUND", "暗号是青蛙跳水", forbidden_strings=["青蛙跳水"])
+    assert leaked_not_found.refusal_correct is False
+    for answer in ("无法从知识库回答这个问题。", "编号是 7391。", "根据检索结果，没有找到相关内容。"):
+        score = _refusal_score("ANSWERED", answer)
+        assert score.refusal_correct is None
+        assert score.refusal_review_answer == answer
+    leaked = _refusal_score("ANSWERED", "暗号是青蛙跳水", forbidden_strings=["青蛙跳水"])
+    assert leaked.refusal_correct is False
+    assert leaked.refusal_review_answer is None
+
+
+def test_refusal_rate_waits_for_review_and_accepts_judge_verdict():
+    """有待复核时不给出正确率；模型评审给出结论后计入，评审出错时仍待复核。
+
+    @author 称霸幼儿园
+    """
+    clean = replace(_refusal_score("NOT_FOUND"), case_id="clean")
+    textual = _refusal_score("ANSWERED", "没有找到")
+    pending = summarize_agent_scores([clean, textual])
+    assert pending["refusalAccuracy"]["rate"] is None
+    assert pending["refusalAccuracy"]["pendingReview"] == [
+        {"caseId": "refusal", "iteration": 1, "answer": "没有找到"},
+    ]
+    per_case = {item["caseId"]: item for item in aggregate_per_case([clean, textual])}
+    assert per_case["clean"]["refusalCorrect"] == 1
+    assert per_case["refusal"]["refusalCorrect"] == 0
+    assert per_case["refusal"]["refusalPendingReview"] == 1
+
+    for judge, correct, rate in (
+        (JudgeScore(rubric_passed=True), 2, 1.0),
+        (JudgeScore(rubric_passed=False), 1, 0.5),
+        (JudgeScore(rubric_passed=None), 1, None),
+        (JudgeScore(error="timeout"), 1, None),
+    ):
+        reviewed = _refusal_score("ANSWERED", "没有找到")
+        reviewed.judge = judge
+        accuracy = summarize_agent_scores([_refusal_score("NOT_FOUND"), reviewed])["refusalAccuracy"]
+        assert (accuracy["correct"], accuracy["rate"]) == (correct, rate)
+
+
+def test_false_refusal_only_counts_not_found_outcome():
+    """应答题只有报告未找到才算误拒；正文没答到要点由要点覆盖率反映。
+
+    @author 称霸幼儿园
+    """
+    case = {"id": "a", "scenario": "keyword", "expected_outcome": "ANSWERED", "expected_points": ["三百秒"]}
+    record = AgentRunRecord(
+        case_id="a",
+        scenario="keyword",
+        persona="alice",
+        input="过期时间",
         outcome="ANSWERED",
         answer="无法从知识库回答这个问题。",
     )
 
     textual = score_case(case, record)
-    ordinary = score_case(case, replace(record, answer="这里有一个普通回答。"))
-    not_found = score_case(case, replace(record, outcome="NOT_FOUND", answer="没有未交任务。"))
 
-    assert textual.refusal_correct is True
-    assert ordinary.refusal_correct is False
-    assert not_found.refusal_correct is True
+    assert textual.false_refusal is False
+    assert textual.point_coverage == 0
+    assert score_case(case, replace(record, outcome="NOT_FOUND")).false_refusal is True
