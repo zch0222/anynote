@@ -20,7 +20,7 @@ from harness.models import (
     ToolCall,
     ToolExchange,
 )
-from harness.stopping import record_action_progress, turn_notes, wrap_up_reason
+from harness.stopping import turn_notes, wrap_up_reason
 from harness.trace.middleware import TraceMiddleware
 from harness.verdict import ModelReply, Revision, Verdict
 from harness.view.middleware import RunViewMiddleware
@@ -69,7 +69,7 @@ class Harness:
                 self._check_cancelled(context)
                 reason = wrap_up_reason(context)
                 tools = self._tools(context, terminal_only=reason is not None)
-                prepared = await self._builder.build(context, tools, turn_notes(context, reason), revision)
+                prepared = await self._builder.build(context, tools, turn_notes(reason), revision)
                 await chain.invoke(Hook.AFTER_PREPARE, context, prepared)
                 if prepared.token_count > context_limit:
                     raise RunStopped("BUDGET_CONTEXT_TOKENS", CONTEXT_TOO_LONG_MESSAGE)
@@ -83,7 +83,6 @@ class Harness:
                 if reply.tool_calls and reason is None:
                     await chain.invoke(Hook.BEFORE_ACT, context, reply.tool_calls)
                     observations = await self._act(context, reply.tool_calls)
-                    record_action_progress(context)
                     await chain.invoke(Hook.AFTER_ACT, context, observations)
                     revision = None
                     continue

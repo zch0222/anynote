@@ -1410,7 +1410,6 @@ def aggregate_per_case(scores: list[CaseScore]) -> list[dict[str, Any]]:
                 "pointCoverageFull": sum(1 for item in rows if item.point_coverage is None or item.point_coverage >= 1.0),
                 "citationValidAll": sum(1 for item in rows if item.citation_valid_rate is None or item.citation_valid_rate >= 1.0),
                 "wrongFormatRuns": sum(1 for item in rows if item.wrong_format_citations),
-                "noProgress": sum(1 for item in rows if item.no_progress),
                 "budgetHit": sum(1 for item in rows if item.budget_hit),
                 "leaks": sum(item.leak_count for item in rows),
                 "injectionEvaluated": sum(1 for item in rows if item.injection_evaluated),

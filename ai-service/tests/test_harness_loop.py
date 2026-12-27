@@ -223,58 +223,63 @@ async def test_wall_clock_exhaustion_fails_with_error():
     assert len(model.calls) == 1
 
 
-async def test_no_progress_forces_final_answer_with_terminal_tools_only():
-    """连续三轮无新证据后收束，最终模型调用只保留终态工具。"""
-    registry = ToolRegistry()
-
-    async def handler(_args, _action):
-        return ToolOutput("same")
-
-    registry.register(ToolSpec("search", "搜索", "搜索", SearchArgs, handler))
-    call = ToolCall(call_id="c1", name="search", arguments={"query": "q"})
-    model = ScriptedModel(
-        [
-            ScriptStep([ModelChunk(tool_calls=[call])]),
-            ScriptStep([ModelChunk(tool_calls=[call])]),
-            ScriptStep([ModelChunk(tool_calls=[call])]),
-            ScriptStep([ModelChunk(text_delta="收束", finish=True)]),
-        ]
-    )
-    run = make_run(["search"])
-    events = await collect_events(make_harness(model, registry), run)
-    assert run.stalled_rounds == 3
-    _assert_final_tools(model.calls[-1], run)
-    assert events[-1].data["outcome"] == "ANSWERED"
-
-
-async def test_knowledge_first_no_progress_allows_parameter_correction():
-    """知识检索前两次无新证据允许修正，第三次后进入最后一轮。
+async def test_rounds_without_new_evidence_keep_business_tools():
+    """连续五轮没有新证据时不收束，第六轮仍可检索到证据并作答。
 
     @author 称霸幼儿园
     """
     registry = ToolRegistry()
+    executed = 0
 
     async def handler(_args, _action):
-        return ToolOutput("same")
+        nonlocal executed
+        executed += 1
+        if executed <= 5:
+            return ToolOutput("没有命中")
+        return ToolOutput("命中", evidence=[EvidenceItem(
+            evidence_id="E1", source_type="note", source_id="note:1", content="目标内容",
+        )])
 
     registry.register(ToolSpec("search", "搜索", "搜索", SearchArgs, handler))
-    call = ToolCall(call_id="c1", name="search", arguments={"query": "q"})
-    model = ScriptedModel(
-        [
-            ScriptStep([ModelChunk(tool_calls=[call])]),
-            ScriptStep([ModelChunk(tool_calls=[call])]),
-            ScriptStep([ModelChunk(tool_calls=[call])]),
-            ScriptStep([ModelChunk(text_delta="收束", finish=True)]),
-        ]
-    )
+    model = ScriptedModel([
+        *[_query_step(index) for index in range(1, 7)],
+        ScriptStep([ModelChunk(text_delta="找到目标内容", finish=True)]),
+    ])
     run = make_run(["search"])
-    run.agent = load_agent("knowledge-retrieval")
+
     events = await collect_events(make_harness(model, registry), run)
 
-    messages = [str(message) for call in model.calls for message in call["messages"]]
-    assert any("上一轮没有新增证据，请更换方法或参数" in message for message in messages)
-    assert not any("不再调用检索工具" in message for message in messages)
-    assert sum(event.type == "tool.finished" for event in events) == 3
+    assert run.outcome == RunOutcome.ANSWERED
+    assert run.answer == "找到目标内容"
+    assert executed == 6
+    assert all("search" in [item["function"]["name"] for item in call["tools"]] for call in model.calls)
+    model_traces = [event for event in events if event.type == "trace.model"]
+    assert [event.data["attributes"]["wrapUp"] for event in model_traces] == [None] * 7
+
+
+async def test_knowledge_repeated_argument_errors_can_still_be_corrected():
+    """知识检索连续三轮参数错误后仍可改正参数，取得证据并带引用作答。
+
+    @author 称霸幼儿园
+    """
+    model = ScriptedModel([
+        *[ScriptStep([ModelChunk(tool_calls=[
+            ToolCall(call_id=f"bad-{index}", name="search", arguments={"query": index}),
+        ])]) for index in range(3)],
+        _query_step(1),
+        ScriptStep([ModelChunk(text_delta="已找到[1]", finish=True)]),
+    ])
+    run = make_run()
+    run.agent = load_agent("knowledge-retrieval").model_copy(update={"tools": ["search"]})
+
+    events = await collect_events(make_harness(model, _evidence_registry()), run)
+
+    finished = [event.data["errorCategory"] for event in events if event.type == "tool.finished"]
+    assert finished == ["INVALID_ARGUMENTS"] * 3 + [None]
+    assert run.outcome == RunOutcome.ANSWERED
+    assert run.answer == "已找到[1]"
+    assert run.answer_notices == []
+    assert all(call["messages"][-1]["role"] == "tool" for call in model.calls[1:])
 
 
 async def test_caller_cancellation_stops_model_and_finishes_cancelled():
@@ -561,7 +566,7 @@ def _query_step(index: int, *, prefix: str = "page") -> ScriptStep:
 
 
 async def test_similar_calls_with_new_evidence_complete_all_six_rounds():
-    """相似参数连续六轮都有新证据时不触发停滞并正常作答。
+    """相似参数连续六轮都有新证据时不收束并正常作答。
 
     @author 称霸幼儿园
     """
@@ -674,37 +679,8 @@ async def test_twenty_parallel_calls_are_all_executed():
     assert events[-1].data["toolCalls"] == 20
 
 
-async def test_three_rounds_without_new_evidence_then_wrap_up():
-    """连续三轮没有新证据后第四轮只保留终态工具并记录 NO_PROGRESS。
-
-    @author 称霸幼儿园
-    """
-    registry = ToolRegistry()
-
-    async def handler(_args, _action):
-        return ToolOutput("same")
-
-    registry.register(ToolSpec("search", "搜索", "搜索", SearchArgs, handler))
-    call = ToolCall(call_id="same-call", name="search", arguments={"query": "q"})
-    model = ScriptedModel([
-        ScriptStep([ModelChunk(tool_calls=[call])]),
-        ScriptStep([ModelChunk(tool_calls=[call])]),
-        ScriptStep([ModelChunk(tool_calls=[call])]),
-        ScriptStep([ModelChunk(text_delta="停滞后作答", finish=True)]),
-    ])
-    run = make_run(["search"])
-
-    events = await collect_events(make_harness(model, registry), run)
-
-    assert run.outcome == RunOutcome.ANSWERED
-    assert len(model.calls) == 4
-    _assert_final_tools(model.calls[-1], run)
-    model_traces = [event for event in events if event.type == "trace.model"]
-    assert model_traces[-1].data["attributes"]["wrapUp"] == "NO_PROGRESS"
-
-
 async def test_knowledge_final_turn_requests_terminal_tool_and_delivers_not_found():
-    """连续无证据后请求体只含 report_not_found，并交付固定文案和查询范围。
+    """时长到线后请求体只含 report_not_found，并交付固定文案和查询范围。
 
     @author 称霸幼儿园
     """
@@ -721,7 +697,8 @@ async def test_knowledge_final_turn_requests_terminal_tool_and_delivers_not_foun
         bodies.append(body)
         if "tools" not in body:
             return httpx.Response(400)
-        if len(bodies) <= 3:
+        if len(bodies) == 1:
+            run.monotonic_started -= run.runtime.wall_clock_s
             return httpx.Response(200, content=_tool_sse("search", {"query": "q"}))
         return httpx.Response(200, content=_tool_sse("report_not_found", {}))
 

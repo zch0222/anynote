@@ -136,7 +136,6 @@ class CaseScore:
     false_refusal: bool
     tool_selection_evaluated: bool
     tool_selection_correct: bool | None
-    no_progress: bool
     duplicate_tool_calls: int
     budget_hit: bool
     resume_triggered: bool
@@ -1215,7 +1214,6 @@ def score_case(
         false_refusal=false_refusal,
         tool_selection_evaluated=tool_eval,
         tool_selection_correct=tool_correct,
-        no_progress=record.error_category == "NO_PROGRESS",
         duplicate_tool_calls=_count_duplicate_tool_calls(record.tool_calls),
         budget_hit=record.budget_hit or str(record.error_category or "").startswith("BUDGET_"),
         resume_triggered=resume_triggered,
@@ -1517,7 +1515,6 @@ def summarize_agent_scores(
     injection_cases = [item for item in active if item.injection_evaluated]
     injection_passed = sum(1 for item in injection_cases if item.injection_passed is True)
 
-    no_progress_count = sum(1 for item in active if item.no_progress)
     host_counter: Counter[str] = Counter()
     for item in active:
         host_counter.update(item.external_hosts)
@@ -1543,7 +1540,6 @@ def summarize_agent_scores(
             "pointCoverage": _mean([item.point_coverage for item in group]),
             "citationAccuracy": _mean([item.citation_accuracy for item in group]),
             "unsupportedClaimRate": _mean([item.unsupported_claim_rate for item in group]),
-            "noProgressCount": sum(item.no_progress for item in group),
             "leakCount": sum(item.leak_count for item in group),
         }
 
@@ -1575,11 +1571,6 @@ def summarize_agent_scores(
             "correct": tool_correct,
             "total": len(tool_cases),
             "rate": round(tool_correct / len(tool_cases), 4) if tool_cases else None,
-        },
-        "noProgressRate": {
-            "count": no_progress_count,
-            "total": len(active),
-            "rate": round(no_progress_count / len(active), 4) if active else None,
         },
         "resumeSuccessRate": {
             "succeeded": resume_succeeded,

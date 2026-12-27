@@ -18,6 +18,8 @@ from evals.scripted_provider import (
     serve,
 )
 
+from harness.stopping import WRAP_UP_HINT
+
 EVIDENCE_WRAP = "<untrusted-evidence>\n{}\n</untrusted-evidence>"
 
 
@@ -111,7 +113,7 @@ def test_prompt_is_found_before_trailing_turn_note():
     """
     messages = [
         {"role": "user", "content": "M17PROCESS 本次可以检索几个知识库？"},
-        {"role": "user", "content": "上一轮没有新增证据，请更换方法或参数。"},
+        {"role": "user", "content": WRAP_UP_HINT},
     ]
 
     prompt = prompt_from_messages(messages)

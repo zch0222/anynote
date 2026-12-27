@@ -388,7 +388,6 @@ async def test_offline_runner_executes_key_m16_8_scenarios_end_to_end():
     assert report["permissionLeakCount"] == 0
     assert report["refusalAccuracy"]["rate"] == 1.0
     assert report["toolSelectionAccuracy"]["rate"] == 1.0
-    assert report["noProgressRate"]["count"] == 0
     assert report["resumeSuccessRate"]["triggered"] == 1
     assert report["resumeSuccessRate"]["rate"] == 1.0
     assert report["resumeSuccessRate"]["rangePreservedRate"] == 1.0
@@ -515,16 +514,16 @@ async def test_run_with_infra_retry_retries_only_infra_failures():
 
     calls.clear()
 
-    async def no_progress(attempt: int) -> tuple[AgentRunRecord, CaseScore]:
+    async def out_of_time(attempt: int) -> tuple[AgentRunRecord, CaseScore]:
         calls.append(attempt)
         return AgentRunRecord(case_id="c1", scenario="keyword", persona="alice", input="q"), _score(
-            "FAILED", "NO_PROGRESS"
+            "FAILED", "BUDGET_WALL_CLOCK"
         )
 
-    _record, score, attempts = await run_with_infra_retry(no_progress, retry_infra=1)
+    _record, score, attempts = await run_with_infra_retry(out_of_time, retry_infra=1)
 
     assert calls == [1]
-    assert attempts[0].error_category == "NO_PROGRESS"
+    assert attempts[0].error_category == "BUDGET_WALL_CLOCK"
     assert score.outcome == "FAILED"
 
 
@@ -548,7 +547,6 @@ def test_aggregate_per_case_uses_final_attempt_of_each_iteration():
     assert first["outcomeCorrect"] == 2
     assert first["pointCoverageFull"] == 2
     assert first["wrongFormatRuns"] == 1
-    assert first["noProgress"] == 0
     assert summary[1]["runs"] == 1
 
 

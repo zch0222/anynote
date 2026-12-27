@@ -427,8 +427,6 @@ class RunContext:
     usage: TokenUsage = field(default_factory=TokenUsage)
     model_turns: int = 0
     tool_calls: int = 0
-    evidence_seen: int = 0
-    stalled_rounds: int = 0
     revised: bool = False
     answer: str = ""
     answer_notices: list[str] = field(default_factory=list)
