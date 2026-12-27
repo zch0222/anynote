@@ -82,6 +82,8 @@ public class AgentRunServiceImpl implements AgentRunService {
 
     private static final String BUDGET_EXHAUSTED_MESSAGE = "这个问题需要的步骤超出了单次上限，可以缩小范围或拆成几个问题再试";
 
+    private static final String CONTEXT_TOO_LONG_MESSAGE = "当前会话内容过长，请新建会话后继续";
+
     private static final String MODEL_TIMEOUT_MESSAGE = "模型调用超时，请稍后重试";
 
     private static final String MODEL_UNAVAILABLE_MESSAGE = "模型服务暂时不可用，请稍后重试";
@@ -813,6 +815,9 @@ public class AgentRunServiceImpl implements AgentRunService {
      */
     private String userErrorMessage(String category) {
         String value = category == null ? "" : category;
+        if ("BUDGET_CONTEXT_TOKENS".equals(value)) {
+            return CONTEXT_TOO_LONG_MESSAGE;
+        }
         if (value.startsWith("BUDGET_")) {
             return BUDGET_EXHAUSTED_MESSAGE;
         }

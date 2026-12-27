@@ -79,6 +79,11 @@ public class ModelProviderPO {
     private Integer processReasoningMaxChars;
 
     /**
+     * 单次模型请求的上下文上限（token）。
+     */
+    private Integer contextMaxTokens;
+
+    /**
      * 版本号，每次更新 +1。
      */
     private Long version;

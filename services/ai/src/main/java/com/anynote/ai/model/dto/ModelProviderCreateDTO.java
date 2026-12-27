@@ -63,6 +63,13 @@ public class ModelProviderCreateDTO {
             minimum = "500", maximum = "200000")
     private Integer processReasoningMaxChars;
 
+    @NotNull(message = "上下文上限必须为 32000 到 1000000 之间的整数")
+    @Min(value = 32000, message = "上下文上限必须为 32000 到 1000000 之间的整数")
+    @Max(value = 1000000, message = "上下文上限必须为 32000 到 1000000 之间的整数")
+    @Schema(description = "单次模型请求的上下文上限（token）", requiredMode = Schema.RequiredMode.REQUIRED,
+            minimum = "32000", maximum = "1000000")
+    private Integer contextMaxTokens;
+
     /**
      * 校验接口地址的协议与主机。
      *

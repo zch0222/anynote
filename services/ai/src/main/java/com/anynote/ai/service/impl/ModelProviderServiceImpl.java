@@ -181,6 +181,7 @@ public class ModelProviderServiceImpl implements ModelProviderService {
                 .dataEgressAllowed(Boolean.TRUE.equals(dto.getDataEgressAllowed()) ? 1 : 0)
                 .enabled(Boolean.FALSE.equals(dto.getEnabled()) ? 0 : 1)
                 .processReasoningMaxChars(dto.getProcessReasoningMaxChars())
+                .contextMaxTokens(dto.getContextMaxTokens())
                 .version(1L)
                 .createBy(operatorId)
                 .updateBy(operatorId)
@@ -210,6 +211,7 @@ public class ModelProviderServiceImpl implements ModelProviderService {
                 .dataEgressAllowed(Boolean.TRUE.equals(dto.getDataEgressAllowed()) ? 1 : 0)
                 .enabled(Boolean.TRUE.equals(dto.getEnabled()) ? 1 : 0)
                 .processReasoningMaxChars(dto.getProcessReasoningMaxChars())
+                .contextMaxTokens(dto.getContextMaxTokens())
                 .version((existing.getVersion() == null ? 0L : existing.getVersion()) + 1)
                 .createBy(existing.getCreateBy())
                 .updateBy(operatorId)
@@ -278,6 +280,7 @@ public class ModelProviderServiceImpl implements ModelProviderService {
                 .models(parseModels(provider))
                 .dataEgressAllowed(Integer.valueOf(1).equals(provider.getDataEgressAllowed()))
                 .enabled(Integer.valueOf(1).equals(provider.getEnabled()))
+                .contextMaxTokens(provider.getContextMaxTokens())
                 .build();
     }
 
@@ -297,6 +300,7 @@ public class ModelProviderServiceImpl implements ModelProviderService {
                 .dataEgressAllowed(Integer.valueOf(1).equals(provider.getDataEgressAllowed()))
                 .enabled(Integer.valueOf(1).equals(provider.getEnabled()))
                 .processReasoningMaxChars(provider.getProcessReasoningMaxChars())
+                .contextMaxTokens(provider.getContextMaxTokens())
                 .version(provider.getVersion())
                 .createTime(provider.getCreateTime())
                 .updateTime(provider.getUpdateTime())

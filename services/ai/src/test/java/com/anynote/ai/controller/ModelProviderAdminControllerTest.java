@@ -95,7 +95,8 @@ class ModelProviderAdminControllerTest {
                                   "models":["gpt-4o"],
                                   "dataEgressAllowed":true,
                                   "enabled":true,
-                                  "processReasoningMaxChars":8000
+                                  "processReasoningMaxChars":8000,
+                                  "contextMaxTokens":500000
                                 }
                                 """))
                 .andExpect(status().isOk())
@@ -253,6 +254,86 @@ class ModelProviderAdminControllerTest {
         verify(modelProviderService, never()).update(any(), any(ModelProviderUpdateDTO.class), any());
     }
 
+    /**
+     * 上下文上限缺失或不在 32000 到 1000000 之间时，更新请求返回已确认文案且不调用服务。
+     *
+     * @param value 请求中的上下文上限
+     */
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"31999", "1000001", "null"})
+    @DisplayName("上下文上限越界时拒绝更新")
+    void updateShouldRejectOutOfRangeContextMaxTokens(String value) throws Exception {
+        org.springframework.test.web.servlet.MvcResult result = mockMvc.perform(put("/v1/admin/model-providers/openai")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(updateJson("", "8000", value)))
+                .andExpect(status().isBadRequest())
+                .andReturn();
+
+        assertContextMaxTokensRejected(result);
+        verify(modelProviderService, never()).update(any(), any(ModelProviderUpdateDTO.class), any());
+    }
+
+    /**
+     * 上下文上限缺失或不在 32000 到 1000000 之间时，新增请求返回已确认文案且不调用服务。
+     *
+     * @param value 请求中的上下文上限
+     */
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"31999", "1000001", "null"})
+    @DisplayName("上下文上限越界时拒绝新增")
+    void createShouldRejectOutOfRangeContextMaxTokens(String value) throws Exception {
+        String body = updateJson("sk-plain", "8000", value).replaceFirst("\\{", "{\"providerKey\":\"openai\",");
+        org.springframework.test.web.servlet.MvcResult result = mockMvc.perform(post("/v1/admin/model-providers")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isBadRequest())
+                .andReturn();
+
+        assertContextMaxTokensRejected(result);
+        verify(modelProviderService, never()).create(any(ModelProviderCreateDTO.class), any());
+    }
+
+    /**
+     * 上下文上限等于边界值时通过校验并原样传给服务。
+     *
+     * @param value 请求中的上下文上限
+     */
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(ints = {32000, 1000000})
+    @DisplayName("上下文上限接受边界值")
+    void updateShouldAcceptBoundaryContextMaxTokens(int value) throws Exception {
+        when(systemAdminGuard.requireAdmin()).thenReturn(loginUser);
+        when(loginUser.getUserId()).thenReturn(42L);
+        when(modelProviderService.update(eq("openai"), any(ModelProviderUpdateDTO.class), eq(42L)))
+                .thenReturn(providerVO());
+
+        mockMvc.perform(put("/v1/admin/model-providers/openai")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(updateJson("", "8000", String.valueOf(value))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.contextMaxTokens").value(500000));
+
+        verify(modelProviderService).update(eq("openai"),
+                org.mockito.ArgumentMatchers.argThat((ModelProviderUpdateDTO dto) -> dto.getContextMaxTokens() == value),
+                eq(42L));
+    }
+
+    /**
+     * 断言请求因上下文上限不合法被拒绝，且只有这一个字段报错。
+     *
+     * @param result 请求结果
+     */
+    private void assertContextMaxTokensRejected(org.springframework.test.web.servlet.MvcResult result) {
+        org.assertj.core.api.Assertions.assertThat(result.getResolvedException())
+                .isInstanceOf(org.springframework.web.bind.MethodArgumentNotValidException.class);
+        org.assertj.core.api.Assertions.assertThat(
+                        ((org.springframework.web.bind.MethodArgumentNotValidException) result.getResolvedException())
+                                .getFieldErrors())
+                .extracting("field", "defaultMessage")
+                .containsExactly(org.assertj.core.groups.Tuple.tuple(
+                        "contextMaxTokens", "上下文上限必须为 32000 到 1000000 之间的整数"));
+    }
+
     private LocalValidatorFactoryBean validator() throws Exception {
         LocalValidatorFactoryBean validator = new LocalValidatorFactoryBean();
         validator.afterPropertiesSet();
@@ -269,6 +350,7 @@ class ModelProviderAdminControllerTest {
                 .dataEgressAllowed(true)
                 .enabled(true)
                 .processReasoningMaxChars(8000)
+                .contextMaxTokens(500000)
                 .version(3L)
                 .build();
     }
@@ -278,6 +360,10 @@ class ModelProviderAdminControllerTest {
     }
 
     private String updateJson(String apiKey, String processReasoningMaxChars) {
+        return updateJson(apiKey, processReasoningMaxChars, "500000");
+    }
+
+    private String updateJson(String apiKey, String processReasoningMaxChars, String contextMaxTokens) {
         return """
                 {
                   "displayName":"OpenAI",
@@ -287,8 +373,9 @@ class ModelProviderAdminControllerTest {
                   "models":["gpt-4o"],
                   "dataEgressAllowed":true,
                   "enabled":true,
-                  "processReasoningMaxChars":%s
+                  "processReasoningMaxChars":%s,
+                  "contextMaxTokens":%s
                 }
-                """.formatted(apiKey, processReasoningMaxChars);
+                """.formatted(apiKey, processReasoningMaxChars, contextMaxTokens);
     }
 }

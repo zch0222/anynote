@@ -164,5 +164,11 @@ public class ModelProviderSnapshotVO {
          */
         @Schema(description = "是否启用")
         private Boolean enabled;
+
+        /**
+         * 单次模型请求的上下文上限（token）。
+         */
+        @Schema(description = "单次模型请求的上下文上限（token）")
+        private Integer contextMaxTokens;
     }
 }

@@ -1130,6 +1130,7 @@ CREATE TABLE IF NOT EXISTS `a_model_provider` (
   `data_egress_allowed` tinyint      NOT NULL DEFAULT 0 COMMENT '是否允许数据出境（0 否 1 是）',
   `enabled`             tinyint      NOT NULL DEFAULT 1 COMMENT '是否启用（0 停用 1 启用）',
   `process_reasoning_max_chars` int  NOT NULL DEFAULT 8000 COMMENT '过程视图思考全文的截断字数（500..200000）',
+  `context_max_tokens`  int          NOT NULL DEFAULT 500000 COMMENT '单次模型请求的上下文上限 token（32000..1000000）',
   `version`             bigint       NOT NULL DEFAULT 1 COMMENT '版本号，每次更新 +1',
   `create_by`           bigint unsigned NOT NULL DEFAULT 0 COMMENT '创建者',
   `update_by`           bigint unsigned NOT NULL DEFAULT 0 COMMENT '更新者',

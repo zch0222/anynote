@@ -224,6 +224,7 @@ class AgentRunServiceImplTest {
     static Stream<Arguments> failureMessages() {
         return Stream.of(
                 Arguments.of("BUDGET_MODEL_TURNS", "这个问题需要的步骤超出了单次上限，可以缩小范围或拆成几个问题再试"),
+                Arguments.of("BUDGET_CONTEXT_TOKENS", "当前会话内容过长，请新建会话后继续"),
                 Arguments.of("NO_PROGRESS", "这个问题需要的步骤超出了单次上限，可以缩小范围或拆成几个问题再试"),
                 Arguments.of("MODEL_TIMEOUT", "模型调用超时，请稍后重试"),
                 Arguments.of("MODEL_UNAVAILABLE", "模型服务暂时不可用，请稍后重试"),

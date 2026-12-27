@@ -45,6 +45,9 @@ public class ModelProviderAdminVO {
     @Schema(description = "过程视图思考全文的截断字数")
     private Integer processReasoningMaxChars;
 
+    @Schema(description = "单次模型请求的上下文上限（token）")
+    private Integer contextMaxTokens;
+
     @Schema(description = "配置版本号")
     private Long version;
 

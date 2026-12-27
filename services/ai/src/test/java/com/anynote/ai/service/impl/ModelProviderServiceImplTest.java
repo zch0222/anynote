@@ -81,6 +81,7 @@ class ModelProviderServiceImplTest {
                 .modelsJson("[\"m1\",\"m2\"]")
                 .dataEgressAllowed(1)
                 .enabled(enabled)
+                .contextMaxTokens(500000)
                 .version(version)
                 .createBy(10L)
                 .updateBy(10L)
@@ -121,6 +122,7 @@ class ModelProviderServiceImplTest {
         assertEquals("sk-openai", snapshot.getProviders().get(0).getApiKey());
         assertFalse(new Gson().toJson(snapshot).contains("sk-openai"));
         assertFalse(snapshot.getProviders().get(1).getEnabled());
+        assertEquals(500000, snapshot.getProviders().get(0).getContextMaxTokens());
 
         ModelProviderSnapshotVO.LogicalModelVO main = snapshot.getLogicalModels().get("agent_main");
         assertEquals("openai", main.getProvider());
@@ -157,6 +159,7 @@ class ModelProviderServiceImplTest {
         List<ModelProviderAdminVO> result = modelProviderService.list();
         String json = new Gson().toJson(result);
         assertEquals("openai", result.get(0).getProviderKey());
+        assertEquals(500000, result.get(0).getContextMaxTokens());
         assertFalse(json.contains("sk-secret"));
         assertFalse(json.contains("apiKey"));
         assertFalse(json.contains("Cipher"));
@@ -173,6 +176,7 @@ class ModelProviderServiceImplTest {
         dto.setApiKey("sk-plain");
         dto.setModels(List.of("m1"));
         dto.setProcessReasoningMaxChars(6000);
+        dto.setContextMaxTokens(128000);
         AtomicReference<ModelProviderPO> inserted = new AtomicReference<>();
         when(modelProviderMapper.selectByProviderKey("openai")).thenReturn(null);
         when(modelProviderMapper.insert(any(ModelProviderPO.class))).thenAnswer(invocation -> {
@@ -186,6 +190,8 @@ class ModelProviderServiceImplTest {
         assertEquals(6000, inserted.get().getProcessReasoningMaxChars());
         assertEquals("openai", result.getProviderKey());
         assertEquals(6000, result.getProcessReasoningMaxChars());
+        assertEquals(128000, inserted.get().getContextMaxTokens());
+        assertEquals(128000, result.getContextMaxTokens());
     }
 
     @Test
@@ -224,6 +230,8 @@ class ModelProviderServiceImplTest {
         assertEquals("OpenAI-新", result.getDisplayName());
         assertEquals(List.of("new-model"), result.getModels());
         assertEquals(9000, updated.get().getProcessReasoningMaxChars());
+        assertEquals(256000, updated.get().getContextMaxTokens());
+        assertEquals(256000, result.getContextMaxTokens());
     }
 
     @Test
@@ -378,6 +386,7 @@ class ModelProviderServiceImplTest {
         dto.setDataEgressAllowed(false);
         dto.setEnabled(true);
         dto.setProcessReasoningMaxChars(9000);
+        dto.setContextMaxTokens(256000);
         return dto;
     }
 }
