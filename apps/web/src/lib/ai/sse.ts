@@ -17,6 +17,7 @@ export type AiRunEvent = z.infer<typeof aiRunEventSchema>;
 const AI_RUN_ERROR_MESSAGES = new Set([
   "服务暂时不可用，请稍后重试",
   "这个问题需要的步骤超出了单次上限，可以缩小范围或拆成几个问题再试",
+  "当前会话内容过长，请新建会话后继续",
   "模型调用超时，请稍后重试",
   "模型服务暂时不可用，请稍后重试",
   "模型没有返回内容，请重试",
