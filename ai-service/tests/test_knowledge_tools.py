@@ -693,6 +693,35 @@ async def test_outline_kb_with_mooc_children():
     assert item.locator == {"row": True, "moocId": 2}
 
 
+async def test_outline_children_report_when_more_pages_exist():
+    """复现：展开下级只取一页时，未返回的条目没有任何提示。
+
+    @author 称霸幼儿园
+    """
+    client = FakeKnowledgeClient()
+    client.allow("kb:1", kb_id=1)
+    client.outlines[("kb:1", None)] = OutlineResult(ref="kb:1", nodes=[
+        OutlineNode(ref="mooc:2", entityType="mooc", title="课")], total=1)
+    client.outlines[("mooc:2", None)] = OutlineResult(ref="mooc:2", nodes=[
+        OutlineNode(ref="mooc_item:5", entityType="mooc_item", title="第一章"),
+        OutlineNode(ref="mooc_item:6", entityType="mooc_item", title="第二章")], total=2)
+    client.outlines[("mooc:2", 5)] = OutlineResult(ref="mooc:2", nodes=[
+        OutlineNode(ref=f"mooc_item:{50 + index}", entityType="mooc_item", title=f"第{index}节")
+        for index in range(50)], total=73, hasMore=True)
+    client.outlines[("mooc:2", 6)] = OutlineResult(ref="mooc:2", nodes=[
+        OutlineNode(ref="mooc_item:200", entityType="mooc_item", title="唯一一节")], total=1)
+    registry, _store = make_toolkit(client, FakeIndexReader())
+
+    result = await _call(registry, make_tool_run(), "kb_outline", {"ref": "kb:1", "depth": 3})
+
+    course = _payload(result)["nodes"][0]
+    first, second = course["children"]
+    assert "childrenHasMore" not in course
+    assert (len(first["children"]), first["childrenTotal"], first["childrenHasMore"]) == (50, 73, True)
+    assert len(second["children"]) == 1
+    assert "childrenTotal" not in second and "childrenHasMore" not in second
+
+
 async def test_outline_default_page_is_observed_whole():
     """复现：知识库目录默认一页 50 个节点约 8000 字，观察里应原样保留，不被截成前 500 字。"""
     client = FakeKnowledgeClient()

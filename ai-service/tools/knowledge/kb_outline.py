@@ -19,6 +19,7 @@ SUMMARY = "查看目录"
 DESCRIPTION = (
     "查看知识库的目录（笔记、资料、慕课、任务），慕课的章节与条目，或单篇笔记、文档类条目的标题树；"
     "资料（PDF）返回按标题或页分组的目录及页码范围。只有标题与标识，不含正文，分页返回。"
+    "展开的下级每个节点只取一页；childrenHasMore=true 时以所属慕课为 ref 继续翻页，章节还要传条目 id 作 parent_id。"
     "适合「这个知识库/这门课讲了什么」以及在长文档里先找到小节再用 kb_read 读取。"
 )
 LIST_REFS = ("kb:", "mooc:")
@@ -177,7 +178,7 @@ def build(context: KnowledgeToolContext) -> ToolSpec:
             if listing:
                 entry = cite(node, ref_id(mooc_ref) if mooc_ref else None)
                 if args.depth > 1:
-                    entry["children"] = await _children(session, args, node, args.depth - 1, mooc_ref, cite)
+                    entry.update(await _children(session, args, node, args.depth - 1, mooc_ref, cite))
             else:
                 entry = node_payload(node)
                 item = register_row(session, ref=node.ref or args.ref, entity_type=kind, title=node.title,
@@ -208,23 +209,33 @@ async def _children(
     depth: int,
     mooc_ref: str | None,
     cite: Callable[[OutlineNode, int | None], dict[str, Any]],
-) -> list[dict[str, Any]]:
+) -> dict[str, Any]:
+    """读取节点的一页下级条目，未取完时附总数与续页标记。
+
+    :param session: 检索会话
+    :param args: 工具参数
+    :param node: 上级节点
+    :param depth: 剩余展开层数
+    :param mooc_ref: 所属慕课引用
+    :param cite: 把节点转为条目并登记证据的函数
+    :return: 写入上级条目的下级字段
+    """
     if depth <= 0 or not node.ref:
-        return []
+        return {"children": []}
     if node.entity_type == "mooc":
         target, parent_id, owner = node.ref, None, node.ref
     elif node.entity_type == "mooc_item" and mooc_ref:
         target, parent_id, owner = mooc_ref, int(node.ref.split(":", 1)[1]), mooc_ref
     else:
-        return []
+        return {"children": []}
     result = await session.call_note(
         session.knowledge.outline(session.access_token, target, parent_id, 1, args.page_size)
     )
-    children = await filter_ordinary(session, result.nodes)
-    payload = []
-    for child in children:
+    children = []
+    for child in await filter_ordinary(session, result.nodes):
         entry = cite(child, ref_id(owner))
         if depth > 1:
-            entry["children"] = await _children(session, args, child, depth - 1, owner, cite)
-        payload.append(entry)
-    return payload
+            entry.update(await _children(session, args, child, depth - 1, owner, cite))
+        children.append(entry)
+    page = {"childrenTotal": result.total, "childrenHasMore": True} if result.has_more else {}
+    return {"children": children, **page}
