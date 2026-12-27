@@ -34,6 +34,7 @@ async def test_provider_snapshot_uses_internal_signature_and_parses_secret():
                             "models": ["gpt-4o"],
                             "dataEgressAllowed": True,
                             "enabled": True,
+                            "contextMaxTokens": 128000,
                         }
                     ],
                     "logicalModels": {},
@@ -50,5 +51,6 @@ async def test_provider_snapshot_uses_internal_signature_and_parses_secret():
     assert observed["source"] == "inner"
     assert observed["signature"] == sign_timestamp("secret", observed["timestamp"])
     assert result.version == "1:1"
+    assert result.providers[0].context_max_tokens == 128000
     assert result.providers[0].api_key.get_secret_value() == "sk-test"
     assert "sk-test" not in repr(result.providers[0])

@@ -18,9 +18,29 @@ class CharacterCounter:
     def count(self, content: str) -> int:
         return len(content)
 
-    def truncate(self, content: str, budget: int) -> str:
-        """按字符预算保留文本前缀。"""
-        return content[: max(0, budget)]
+
+def make_catalog(context_max_tokens: int = 500000, **mapping) -> ModelCatalogSnapshot:
+    """构造主模型可用的模型目录。
+
+    :param context_max_tokens: 供应商的上下文上限
+    :param mapping: 主模型映射的其余字段
+    :return: 模型目录快照
+    """
+    return ModelCatalogSnapshot(
+        version="0:0",
+        providers=[{
+            "providerKey": "test-provider",
+            "displayName": "测试供应商",
+            "protocol": "openai_compatible",
+            "baseUrl": "http://model.test",
+            "apiKey": "sk-test",
+            "models": ["test-model"],
+            "dataEgressAllowed": True,
+            "enabled": True,
+            "contextMaxTokens": context_max_tokens,
+        }],
+        logicalModels={"agent_main": {"provider": "test-provider", "model": "test-model", **mapping}},
+    )
 
 
 def _check_test_answer(run: RunContext, reply: ModelReply, repair_exhausted: bool = False) -> Verdict:
@@ -51,12 +71,14 @@ def make_run(
     tools: list[str] | None = None,
     runtime: HarnessRuntimeSettings | None = None,
     history=None,
+    model_snapshot: ModelCatalogSnapshot | None = None,
 ) -> RunContext:
     """构造一次假模型运行。
 
     :param tools: Agent 可用工具
     :param runtime: 测试预算与超时
     :param history: 会话历史
+    :param model_snapshot: 模型目录快照
     :return: 运行上下文
     """
     request = RunRequest(run_id="run-test", input="测试问题", history=history or [])
@@ -64,7 +86,7 @@ def make_run(
         request=request,
         agent=_test_agent(tools),
         runtime=runtime or HarnessRuntimeSettings(),
-        model_snapshot=ModelCatalogSnapshot(version="0:0"),
+        model_snapshot=model_snapshot or make_catalog(),
         access_token="secret-user-token",
     )
 

@@ -1,4 +1,4 @@
-"""使用固定种子的随机工具流程检查上下文分配不变式。
+"""使用固定种子的随机工具流程检查上下文只追加、不裁剪。
 
 @author 称霸幼儿园
 """
@@ -17,22 +17,7 @@ from harness.models import (
     ToolCall,
     ToolExchange,
 )
-from tests.conftest import CharacterCounter, make_run
-
-MAX_COUNTS = 400
-
-
-class _BoundedCounter(CharacterCounter):
-    """计数次数超过上限时终止，防止分配逻辑反复试算。"""
-
-    def __init__(self):
-        self.calls = 0
-
-    def count(self, content: str) -> int:
-        """累计计数并返回字符数。"""
-        self.calls += 1
-        assert self.calls <= MAX_COUNTS, "上下文计数次数超过上限"
-        return super().count(content)
+from tests.conftest import CharacterCounter, make_catalog, make_run
 
 
 def _dumps(value) -> str:
@@ -79,7 +64,6 @@ def _read_result(number: int, size: int) -> str:
 def _exchanges(rng: random.Random) -> list[ToolExchange]:
     """生成检索与阅读交替、并行数和思考长度不等的工具轮次。"""
     exchanges, number = [], 0
-    thinking = rng.choice([0, 0, 300, 1500, 4000])
     for _ in range(rng.randint(1, 7)):
         parallel = rng.choice([1, 1, 2, 3, 4, 5, 6])
         if number + parallel > 16:
@@ -88,108 +72,50 @@ def _exchanges(rng: random.Random) -> list[ToolExchange]:
         for _ in range(parallel):
             number += 1
             name = "kb_search" if searching else "kb_read"
-            content = (
-                _search_result(number)
-                if searching
-                else _read_result(number, rng.choice([800, 2000, 2000]))
-            )
-            calls.append(
-                ToolCall(call_id=f"c{number}", name=name, arguments={"q": str(number)})
-            )
+            content = _search_result(number) if searching else _read_result(number, rng.choice([800, 2000]))
+            calls.append(ToolCall(call_id=f"c{number}", name=name, arguments={"q": str(number)}))
             observations.append(
-                Observation(
-                    call_id=f"c{number}",
-                    tool_name=name,
-                    status=ActionStatus.SUCCESS,
-                    content=content,
-                )
+                Observation(call_id=f"c{number}", tool_name=name, status=ActionStatus.SUCCESS, content=content)
             )
-        exchanges.append(
-            ToolExchange(
-                calls=calls,
-                observations=observations,
-                reasoning="思" * thinking or None,
-            )
-        )
-    exchanges[-1].reasoning = (
-        "思" * rng.choice([thinking, thinking, thinking, 9000, 14000]) or None
-    )
+        thinking = rng.choice([0, 300, 1500, 14000])
+        exchanges.append(ToolExchange(calls=calls, observations=observations, reasoning="思" * thinking or None))
     return exchanges
 
 
-def _visible(text: str) -> int:
-    """返回一条结果里模型能看到的正文字数，同时要求它是合法 JSON。"""
-    value = json.loads(text)
-    rows = value.get("results") if isinstance(value.get("results"), list) else [value]
-    return sum(len(row.get("content") or "") for row in rows)
-
-
-async def _build(exchanges: list[ToolExchange], history: list[ChatMessage]):
-    """构建上下文并返回窗口、编译结果、可见正文和调用编号。"""
-    run = make_run(tools=["kb_search"], history=history)
-    run.tool_exchanges = exchanges
-    result = await ContextBuilder(_BoundedCounter()).build(run, [])
-    shown = {
-        message["tool_call_id"]: _visible(
-            message["content"][len(EVIDENCE_BEGIN) + 1 : -len(EVIDENCE_END) - 1]
-        )
-        for message in result.messages
-        if message["role"] == "tool"
-    }
-    called = [
-        call["id"]
-        for message in result.messages
-        for call in message.get("tool_calls", [])
+def _history(rng: random.Random) -> list[ChatMessage]:
+    """生成条数和长度不等的会话历史。"""
+    return [
+        ChatMessage(role="user" if index % 2 == 0 else "assistant", content="史" * rng.choice([60, 700, 9000]))
+        for index in range(rng.choice([0, 1, 6, 30]))
     ]
-    return run.runtime.context_tokens, result, shown, called
 
 
-@pytest.mark.parametrize("block", range(8))
-async def test_allocation_rules_hold_for_random_flows(block):
-    """不超窗口、调用与结果成对、新结果不让旧结果、窗口空着不丢内容、历史不挤掉最近一轮。"""
-    for seed in range(block * 50, block * 50 + 50):
+@pytest.mark.parametrize("block", range(4))
+async def test_context_only_appends_across_rounds(block):
+    """每加一轮工具交互，上一轮发出的消息原样成为新消息的前缀，历史、思考与结果全部完整。
+
+    @author 称霸幼儿园
+    """
+    snapshot = make_catalog(reasoning_format="reasoning_content", reasoning_passthrough="original")
+    for seed in range(block * 10, block * 10 + 10):
         rng = random.Random(seed)
-        exchanges = _exchanges(rng)
-        history = [
-            ChatMessage(
-                role="user" if index % 2 == 0 else "assistant",
-                content="史" * rng.choice([60, 700, 9000]),
-            )
-            for index in range(rng.choice([0, 0, 1, 6, 30]))
-        ]
-        window, result, shown, called = await _build(exchanges, history)
-        rounds = [
-            [
-                (_visible(item.content), shown.get(item.call_id, 0))
-                for item in exchange.observations
-            ]
-            for exchange in exchanges
-        ]
+        exchanges, history = _exchanges(rng), _history(rng)
+        run = make_run(tools=["kb_search"], history=history, model_snapshot=snapshot)
+        previous: list[dict] = []
+        for size in range(len(exchanges) + 1):
+            run.tool_exchanges = exchanges[:size]
+            result = await ContextBuilder(CharacterCounter()).build(run, [])
+            assert result.messages[: len(previous)] == previous, seed
+            previous = result.messages
 
-        assert result.token_count <= window, seed
-        assert called == list(shown), seed
-        for index, newer in enumerate(rounds[1:], start=1):
-            emptied = any(original and not visible for original, visible in newer)
-            older_visible = any(
-                visible for older in rounds[:index] for _original, visible in older
-            )
-            assert not (emptied and older_visible), (
-                f"种子 {seed}：较新的结果被清空，较旧的还在"
-            )
-        lost = any(
-            visible < original for items in rounds for original, visible in items
-        )
-        if lost and len(exchanges[-1].reasoning or "") <= 4000:
-            assert window - result.token_count <= window // 4, (
-                f"种子 {seed}：窗口空着却丢了内容"
-            )
-        if history:
-            _window, _result, alone, _called = await _build(exchanges, [])
-            latest = [item.call_id for item in exchanges[-1].observations]
-            assert [item for item in latest if item in alone] == [
-                item for item in latest if item in shown
-            ], seed
-            if sum(alone.get(item, 0) for item in latest) >= 2000:
-                assert sum(shown.get(item, 0) for item in latest), (
-                    f"种子 {seed}：历史挤掉了最近一轮的正文"
-                )
+        shown_history = [item["content"] for item in previous[1 : 1 + len(history)]]
+        assert shown_history == [f"{item.role}: {item.content}" for item in history], seed
+        assistants = [item for item in previous if item["role"] == "assistant"]
+        assert [item.get("reasoning_content") for item in assistants] == [item.reasoning for item in exchanges], seed
+        shown = {item["tool_call_id"]: item["content"] for item in previous if item["role"] == "tool"}
+        assert shown == {
+            item.call_id: f"{EVIDENCE_BEGIN}\n{item.content}\n{EVIDENCE_END}"
+            for exchange in exchanges
+            for item in exchange.observations
+        }, seed
+        assert [call["id"] for item in assistants for call in item["tool_calls"]] == list(shown), seed

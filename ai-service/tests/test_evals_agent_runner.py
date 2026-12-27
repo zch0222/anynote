@@ -177,7 +177,7 @@ async def test_offline_case_accepts_string_offset_and_rejects_missing_end_line_e
                 )
                 return
             tool_msg = next(msg for msg in reversed(messages) if msg.get("role") == "tool")
-            raw = tool_msg["content"].split("\n", 1)[1].rsplit("\n", 1)[0].split("\n完整结果引用: ")[0]
+            raw = tool_msg["content"].split("\n", 1)[1].rsplit("\n", 1)[0]
             if step == 1:
                 payload = json.loads(raw)
                 next_offset = payload.get("contentNextOffset") if payload.get("contentTruncated") else payload.get("nextOffset")
@@ -272,7 +272,7 @@ async def test_offline_runner_executes_key_m16_8_scenarios_end_to_end():
                 )
                 return
             tool_msg = next(msg for msg in reversed(messages) if msg.get("role") == "tool")
-            raw = tool_msg["content"].split("\n", 1)[1].rsplit("\n", 1)[0].split("\n完整结果引用: ")[0]
+            raw = tool_msg["content"].split("\n", 1)[1].rsplit("\n", 1)[0]
             payload = json.loads(raw)
             next_offset = payload.get("contentNextOffset") if payload.get("contentTruncated") else payload.get("nextOffset")
             if next_offset is not None and step < 4:

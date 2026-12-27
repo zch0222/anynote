@@ -23,7 +23,6 @@ class HarnessRuntimeSettings(BaseModel):
     model_turns: int = Field(default=8, ge=1, le=100)
     tool_calls: int = Field(default=16, ge=1, le=1000)
     wall_clock_s: float = Field(default=90.0, gt=0, le=3600)
-    context_tokens: int = Field(default=24000, ge=1024, le=200000)
     tool_timeout_s: float = Field(default=30.0, gt=0, le=600)
     connect_timeout_s: float = Field(default=3.0, gt=0, le=60)
     first_output_timeout_s: float = Field(default=30.0, gt=0, le=600)

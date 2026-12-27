@@ -12,10 +12,11 @@ from agents import load_agent
 from core.config import HarnessRuntimeSettings
 from harness.action.registry import ToolOutput, ToolRegistry, ToolSpec
 from harness.events import EventBus
-from harness.models import EvidenceItem, ModelChunk, RunOutcome, RunState, TokenUsage, ToolCall
+from harness.models import ChatMessage, EvidenceItem, ModelChunk, RunOutcome, RunState, TokenUsage, ToolCall
+from models.catalog import ModelCatalogSnapshot
 from models.openai_compatible import OpenAICompatibleAdapter
 from models.scripted import ScriptedModel, ScriptStep
-from tests.conftest import collect_events, make_harness, make_run
+from tests.conftest import collect_events, make_catalog, make_harness, make_run
 from tests.test_action import SearchArgs
 from tests.test_models import snapshot as model_snapshot
 
@@ -126,6 +127,80 @@ async def test_tool_timeout_returns_to_model():
     timeout = next(event for event in events if event.type == "tool.finished")
     assert timeout.data["errorCategory"] == "TOOL_TIMEOUT"
     assert events[-1].data["state"] == "COMPLETED"
+
+
+def _context_tokens(events) -> list[int]:
+    """返回每次模型调用前编译出的上下文用量。"""
+    return [event.data["attributes"]["manifest"]["tokenCount"] for event in events if event.type == "trace.context"]
+
+
+async def test_context_limit_comes_from_provider_and_allows_equal_usage():
+    """用量等于供应商上限时正常调用，超过一个 token 就停止且不调用模型。
+
+    @author 称霸幼儿园
+    """
+
+    async def execute(limit: int):
+        model = ScriptedModel([ScriptStep([ModelChunk(text_delta="回答", finish=True)])])
+        run = make_run(model_snapshot=make_catalog(limit))
+        return run, model, await collect_events(make_harness(model), run)
+
+    _run, _model, events = await execute(500000)
+    used = _context_tokens(events)[0]
+    run, model, _events = await execute(used)
+    assert (run.outcome, len(model.calls)) == (RunOutcome.ANSWERED, 1)
+
+    run, model, events = await execute(used - 1)
+
+    assert (run.state, run.outcome) == (RunState.FAILED, RunOutcome.FAILED)
+    assert model.calls == []
+    error = next(event for event in events if event.type == "error")
+    assert error.data == {
+        "category": "BUDGET_CONTEXT_TOKENS",
+        "retryable": False,
+        "message": "当前会话内容过长，请新建会话后继续",
+    }
+
+
+async def test_context_limit_stops_after_tool_round_without_dropping_history():
+    """工具结果使用量超限时停止运行，清单仍含全部历史与结果，不再调用模型。
+
+    @author 称霸幼儿园
+    """
+    registry = ToolRegistry()
+
+    async def handler(_args, _action):
+        return ToolOutput("结" * 1500)
+
+    registry.register(ToolSpec("search", "搜索", "搜索", SearchArgs, handler))
+    model = ScriptedModel(
+        [ScriptStep([ModelChunk(tool_calls=[ToolCall(call_id="c1", name="search", arguments={"query": "q"})])])]
+    )
+    history = [ChatMessage(role="user", content=f"历史{index}" + "事" * 200) for index in range(5)]
+    run = make_run(["search"], history=history, model_snapshot=make_catalog(3000))
+
+    events = await collect_events(make_harness(model, registry), run)
+
+    assert len(model.calls) == 1
+    assert run.error_category == "BUDGET_CONTEXT_TOKENS"
+    assert _context_tokens(events)[0] <= 3000 < _context_tokens(events)[1]
+    entries = [event for event in events if event.type == "trace.context"][1].data["attributes"]["manifest"]["entries"]
+    assert [entry["sourceType"] for entry in entries].count("history") == 5
+    assert [entry["sourceType"] for entry in entries].count("tool_result") == 1
+
+
+async def test_missing_model_binding_fails_before_model_call():
+    """主模型没有绑定供应商时按模型不可用失败。
+
+    @author 称霸幼儿园
+    """
+    model = ScriptedModel([])
+    run = make_run(model_snapshot=ModelCatalogSnapshot(version="0:0"))
+
+    await collect_events(make_harness(model), run)
+
+    assert run.error_category == "MODEL_UNAVAILABLE"
+    assert model.calls == []
 
 
 async def test_model_turn_budget_exhaustion_fails_with_error():

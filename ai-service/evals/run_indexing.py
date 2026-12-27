@@ -385,6 +385,7 @@ class DeterministicFixtureCatalog:
             providers=[ProviderSnapshot(
                 providerKey="local-fixture", displayName="local-fixture", protocol="openai_compatible",
                 baseUrl="http://localhost", apiKey="unused", models=[], dataEgressAllowed=True, enabled=True,
+                contextMaxTokens=500000,
             )],
             logicalModels={"embedding": LogicalModelMapping(
                 provider="local-fixture", model="m164-deterministic", enabled=True, dimensions=8,

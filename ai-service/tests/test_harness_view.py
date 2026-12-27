@@ -22,9 +22,8 @@ from harness.models import (
     ToolCall,
 )
 from harness.view.events import ToolCallRecord, VisibleSet
-from models.catalog import ModelCatalogSnapshot
 from models.scripted import ScriptedModel, ScriptStep
-from tests.conftest import collect_events, make_harness, make_run
+from tests.conftest import collect_events, make_catalog, make_harness, make_run
 
 TOOL_STARTED_KEYS = {"id", "name", "summary", "target"}
 TOOL_FINISHED_KEYS = {"id", "name", "status", "hitCount", "durationMs", "errorCategory", "retryable", "target", "result"}
@@ -92,7 +91,7 @@ def make_named_run(run_id: str, question: str, tools: list[str]) -> RunContext:
         request=RunRequest(run_id=run_id, input=question),
         agent=structured_agent(tools),
         runtime=HarnessRuntimeSettings(),
-        model_snapshot=ModelCatalogSnapshot(version="0:0"),
+        model_snapshot=make_catalog(),
         access_token="secret-user-token",
     )
 

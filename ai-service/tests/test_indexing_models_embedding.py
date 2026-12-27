@@ -25,6 +25,7 @@ def _snapshot(egress: bool = True, enabled: bool = True, dims: int | None = 3) -
                 "models": ["text-embedding-3-small"],
                 "dataEgressAllowed": egress,
                 "enabled": True,
+                "contextMaxTokens": 500000,
             }
         ],
         logicalModels={

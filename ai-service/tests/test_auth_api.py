@@ -13,9 +13,9 @@ from app import create_app
 from core.auth import sign_timestamp
 from core.config import Settings
 from harness.models import ModelChunk
-from models.catalog import ModelCatalogSnapshot
 from models.scripted import ScriptedModel, ScriptStep
 from retrieval.search import HybridSearcher
+from tests.conftest import make_catalog
 from tests.knowledge_fakes import FakeIndexReader, FakeKnowledgeClient
 
 SECRET = "anynote-shared-test-vector-secret"
@@ -23,7 +23,7 @@ SECRET = "anynote-shared-test-vector-secret"
 
 class FakeProviders:
     async def snapshot(self):
-        return ModelCatalogSnapshot(version="0:0")
+        return make_catalog()
 
 
 def settings():

@@ -335,6 +335,7 @@ def scripted_provider_payload(provider_key: str, base_url: str) -> dict:
         "dataEgressAllowed": True,
         "enabled": True,
         "processReasoningMaxChars": 8000,
+        "contextMaxTokens": 500000,
     }
 
 

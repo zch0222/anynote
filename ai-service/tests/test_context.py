@@ -1,18 +1,28 @@
-"""上下文构建、历史限额与清单测试。
+"""上下文构建、历史、思考计量与清单测试。
 
 @author 称霸幼儿园
 """
 
 import json
 
+import pytest
+
 from core.config import HarnessRuntimeSettings
-from harness.context.builder import ContextBuilder
-from harness.models import ChatMessage, EvidenceItem
-from tests.conftest import CharacterCounter, make_run
+from harness.context.builder import ContextBuilder, TiktokenCounter
+from harness.models import (
+    ActionStatus,
+    ChatMessage,
+    EvidenceItem,
+    HistoryCitation,
+    Observation,
+    ToolCall,
+    ToolExchange,
+)
+from tests.conftest import CharacterCounter, make_catalog, make_run
 
 
-async def test_history_is_capped_at_quarter_window_without_calling_another_model():
-    """六十条历史只按窗口四分之一保留最近整条消息，不调用压缩模型。
+async def test_history_is_sent_in_full():
+    """六十条历史全部按原顺序完整携带。
 
     @author 称霸幼儿园
     """
@@ -24,15 +34,84 @@ async def test_history_is_capped_at_quarter_window_without_calling_another_model
 
     result = await ContextBuilder(CharacterCounter()).build(run, [])
 
-    history_entries = [item for item in result.manifest.entries if item.source_type == "history"]
-    assert sum(item.token_count for item in history_entries) <= run.runtime.context_tokens // 4
-    assert all(item.transform == "ORIGINAL" for item in history_entries)
-    history_messages = [
-        message["content"] for message in result.messages
-        if message["role"] == "user" and message["content"].startswith(("user: 历史", "assistant: 历史"))
-    ]
-    assert history_messages[-1].startswith("assistant: 历史59：")
-    assert all("事" * 400 in content for content in history_messages)
+    expected = [f"{item.role}: {item.content}" for item in history]
+    assert [message["content"] for message in result.messages[1:-1]] == expected
+    entries = [item for item in result.manifest.entries if item.source_type == "history"]
+    assert [item.content for item in entries] == expected
+    assert all(item.transform == "ORIGINAL" for item in entries)
+
+
+async def test_newline_dense_history_is_counted_once():
+    """含大量换行的历史完整携带，计数次数只随清单条目数增长。
+
+    @author 称霸幼儿园
+    """
+
+    class RecordingCounter(TiktokenCounter):
+        """记录真实分词器的调用次数。"""
+
+        calls = 0
+
+        def count(self, content: str) -> int:
+            """累计调用次数并计数。"""
+            self.calls += 1
+            return super().count(content)
+
+    content = "x" + "\n" * 5987
+    counter = RecordingCounter()
+
+    result = await ContextBuilder(counter).build(make_run(history=[ChatMessage(role="user", content=content)]), [])
+
+    assert result.messages[1]["content"] == f"user: {content}"
+    assert counter.calls == len(result.manifest.entries) + 2
+
+
+async def test_history_citation_numbers_are_marked_as_expired():
+    """带引用的历史回答附来源标题，并说明编号只对当时有效。
+
+    @author 称霸幼儿园
+    """
+    citations = [HistoryCitation(index=1, title="来源标题"), HistoryCitation(index=2, title=None)]
+    run = make_run(history=[ChatMessage(role="assistant", content="旧回答[1][2]", citations=citations)])
+
+    result = await ContextBuilder(CharacterCounter()).build(run, [])
+
+    content = result.messages[1]["content"]
+    assert content.startswith("assistant: 旧回答[1][2]\n")
+    assert "这条回答里的编号只对当时有效：[1] 来源标题、[2] 未命名来源。" in content
+    assert content.endswith("本轮只能引用本轮工具结果的 evidenceId。")
+
+
+@pytest.mark.parametrize(
+    ("reasoning_format", "passthrough", "carried"),
+    [
+        ("reasoning_content", "original", True),
+        ("reasoning_content", "none", False),
+        ("reasoning_content", "empty", False),
+        ("none", "original", False),
+    ],
+)
+async def test_reasoning_is_counted_only_when_passed_back(reasoning_format, passthrough, carried):
+    """只有原样回传的思考进入消息并计入用量。
+
+    @author 称霸幼儿园
+    """
+    snapshot = make_catalog(reasoning_format=reasoning_format, reasoning_passthrough=passthrough)
+    run = make_run(model_snapshot=snapshot)
+    exchange = ToolExchange(
+        calls=[ToolCall(call_id="c1", name="search", arguments={})],
+        observations=[Observation(call_id="c1", tool_name="search", status=ActionStatus.SUCCESS, content="结果")],
+    )
+    run.tool_exchanges = [exchange]
+    plain = await ContextBuilder(CharacterCounter()).build(run, [])
+    exchange.reasoning = "思" * 8000
+
+    result = await ContextBuilder(CharacterCounter()).build(run, [])
+
+    assistant = next(message for message in result.messages if message["role"] == "assistant")
+    assert ("reasoning_content" in assistant) is carried
+    assert (result.token_count - plain.token_count >= 8000) is carried
+    assert carried or result.token_count == plain.token_count
 
 
 async def test_system_prompt_does_not_contain_remaining_budget_or_hints():

@@ -8,6 +8,7 @@ import json
 
 import httpx
 import pytest
+from pydantic import ValidationError
 
 from core.config import HarnessRuntimeSettings
 from models.catalog import (
@@ -36,6 +37,7 @@ def snapshot():
                 "models": ["gpt-test"],
                 "dataEgressAllowed": True,
                 "enabled": True,
+                "contextMaxTokens": 200000,
             }
         ],
         logicalModels={"agent_main": {"provider": "openai", "model": "gpt-test"}},
@@ -190,6 +192,35 @@ def test_catalog_rejects_disabled_model_and_unmarked_egress():
     current.providers[0].enabled = False
     with pytest.raises(ModelConfigurationError):
         current.resolve("agent_main", False)
+
+
+def test_context_limit_follows_bound_provider():
+    """上下文上限取逻辑模型所绑定供应商的配置，未绑定时按模型不可用处理。
+
+    @author 称霸幼儿园
+    """
+    current = snapshot()
+
+    assert current.context_max_tokens("agent_main") == 200000
+    with pytest.raises(ModelConfigurationError):
+        current.context_max_tokens("fast")
+
+
+@pytest.mark.parametrize("value", [None, 0, -1])
+def test_provider_requires_positive_context_limit(value):
+    """供应商缺少上下文上限或取值不是正数时拒绝解析。
+
+    @author 称霸幼儿园
+    """
+    payload = {
+        "providerKey": "openai", "displayName": "OpenAI", "protocol": "openai_compatible",
+        "baseUrl": "https://model.test/v1", "apiKey": "sk-test",
+    }
+    if value is not None:
+        payload["contextMaxTokens"] = value
+
+    with pytest.raises(ValidationError):
+        ProviderSnapshot.model_validate(payload)
 
 
 def test_logical_model_defaults_to_no_reasoning():

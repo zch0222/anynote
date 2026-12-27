@@ -117,6 +117,7 @@ async def test_deterministic_embedding_records_inputs_without_network():
         providers=[ProviderSnapshot(
             providerKey="local", displayName="local", protocol="openai_compatible", baseUrl="http://localhost",
             apiKey="unused", models=[], dataEgressAllowed=True, enabled=True,
+            contextMaxTokens=500000,
         )],
         logicalModels={"embedding": LogicalModelMapping(provider="local", model="fixture", enabled=True, dimensions=8)},
     )

@@ -16,7 +16,8 @@ from models.catalog import ModelCatalogSnapshot
 from models.scripted import ScriptedModel, ScriptStep
 from retrieval.search import SearchOutcome
 from retrieval.session import RetrievalSessionMiddleware, RetrievalSessionStore
-from tests.conftest import CharacterCounter
+from retrieval.settings import RetrievalSettings
+from tests.conftest import CharacterCounter, make_catalog
 from retrieval.models import (
     ContentResult,
     KnowledgeScope,
@@ -92,7 +93,7 @@ def _run(run_id: str = "knowledge-run") -> RunContext:
         ),
         agent=load_knowledge_retrieval_agent(),
         runtime=HarnessRuntimeSettings(),
-        model_snapshot=ModelCatalogSnapshot(version="0:0"),
+        model_snapshot=make_catalog(),
         access_token="user-token",
     )
 
@@ -133,6 +134,7 @@ async def _execute(
     history=None,
     model_snapshot: ModelCatalogSnapshot | None = None,
     token_counter=None,
+    question: str | None = None,
 ):
     """挂载知识工具与检索会话中间件并收集运行事件。"""
     knowledge = knowledge or FakeKnowledgeClient()
@@ -148,6 +150,8 @@ async def _execute(
         context_builder=ContextBuilder(token_counter or CharacterCounter()),
     )
     run = _run()
+    if question is not None:
+        run.request.input = question
     if history is not None:
         run.history = list(history)
     run.runtime = runtime or HarnessRuntimeSettings()
@@ -387,11 +391,11 @@ def _tool_result(call: dict, call_id: str) -> str:
 
 
 def _tool_payload(call: dict, call_id: str) -> dict:
-    """解析模型看到的工具 JSON，并去掉可选完整结果引用。"""
-    return json.loads(_tool_result(call, call_id).split("\n完整结果引用: ")[0])
+    """解析模型看到的工具 JSON。"""
+    return json.loads(_tool_result(call, call_id))
 
 
-async def test_harness_multiple_long_reads_reuse_empty_history_budget():
+async def test_harness_multiple_long_reads_stay_in_full():
     """八次长读取在最终模型轮次均保留完整正文且工具 JSON 可解析。"""
     knowledge = FakeKnowledgeClient()
     bodies = {}
@@ -411,7 +415,7 @@ async def test_harness_multiple_long_reads_reuse_empty_history_budget():
     model = ScriptedModel(steps)
 
     run, searcher, calls, events = await _execute(
-        model, [], knowledge, runtime=HarnessRuntimeSettings(context_tokens=35000, model_turns=10),
+        model, [], knowledge, runtime=HarnessRuntimeSettings(model_turns=10),
     )
 
     trace_tokens = [
@@ -432,8 +436,8 @@ async def test_harness_multiple_long_reads_reuse_empty_history_budget():
     assert next(event for event in events if event.type == "citation").data["evidenceId"] == "E8"
 
 
-async def test_harness_long_reads_fit_default_budget_with_message_envelopes():
-    """默认窗口与生产计数器下，多次长读取包含消息信封仍通过预算门禁。"""
+async def test_harness_early_reads_stay_visible_to_the_last_turn():
+    """默认上限与生产计数器下，十次长读取在最后一次模型调用中全部完整可见。"""
     knowledge = FakeKnowledgeClient()
     steps = []
     for index in range(1, 11):
@@ -462,10 +466,10 @@ async def test_harness_long_reads_fit_default_budget_with_message_envelopes():
         event.data["attributes"]["manifest"]["tokenCount"] for event in events if event.type == "trace.context"
     ]
     assert len(calls) == 11, (run.state, run.outcome, run.error_category, run.error_message, trace_tokens)
-    assert trace_tokens and max(trace_tokens) <= run.runtime.context_tokens
     assert run.outcome == RunOutcome.ANSWERED
     assert searcher.requests == []
-    assert _tool_payload(calls[-1], "read-10")["content"].startswith("笔记10正文")
+    for index in range(1, 11):
+        assert _tool_payload(calls[-1], f"read-{index}")["content"] == f"笔记{index}正文" + "字" * 1900
     assert next(event for event in events if event.type == "citation").data["evidenceId"] == "E10"
 
 
@@ -512,8 +516,7 @@ async def test_harness_resumes_display_prefix_with_original_range():
         model,
         [],
         knowledge,
-        runtime=HarnessRuntimeSettings(context_tokens=40000),
-        model_snapshot=ModelCatalogSnapshot(version="0:0", retrieval={"readMaxChars": 20000}),
+        model_snapshot=make_catalog().model_copy(update={"retrieval": RetrievalSettings(readMaxChars=20000)}),
     )
 
     trace_tokens = [
@@ -605,10 +608,8 @@ async def test_kb_query_over_budget_keeps_count_and_whole_rows():
     knowledge.query_result = QueryResult(rows=_query_rows(100), count=100)
     model = _query_model("query-all", {"entity": "note", "limit": 100, "with_count": True})
 
-    _run, _searcher, calls, _events = await _execute(
-        model, [], knowledge, runtime=HarnessRuntimeSettings(context_tokens=26000),
-    )
-    seen = _tool_result(calls[1], "query-all").split("\n完整结果引用: ")[0]
+    _run, _searcher, calls, _events = await _execute(model, [], knowledge)
+    seen = _tool_result(calls[1], "query-all")
     payload = json.loads(seen)
     shown = payload["rows"]
 
@@ -973,6 +974,27 @@ def test_repair_hint_limits_available_evidence_to_ten_and_reports_total():
     assert "note「" not in hint
     assert "笔记 10" not in hint
     assert "共 11 条证据，仅列前 10 条" in hint
+
+
+async def test_long_question_and_draft_survive_the_revision_turn():
+    """长提问的长草稿漏标来源时，退回轮携带完整草稿，修改后的回答正常交付。
+
+    @author 称霸幼儿园
+    """
+    question = "".join(chr(0x4E00 + index) for index in range(13000))
+    draft = question[::-1]
+    model = ScriptedModel([
+        ScriptStep([ModelChunk(text_delta=draft)]),
+        ScriptStep([ModelChunk(text_delta="正确回答[1]")]),
+    ])
+
+    run, _searcher, calls, _events = await _execute(
+        model, [_evidence()], question=question, token_counter=TiktokenCounter(),
+    )
+
+    assert (run.outcome, run.answer) == (RunOutcome.ANSWERED, "正确回答[1]")
+    assert calls[1]["messages"][:-2] == calls[0]["messages"]
+    assert calls[1]["messages"][-2] == {"role": "assistant", "content": draft}
 
 
 async def test_revision_turn_appends_original_answer_and_reason_after_tool_history():

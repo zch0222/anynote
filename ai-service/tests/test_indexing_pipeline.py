@@ -397,6 +397,7 @@ def _snapshot(model: str = "text-embedding-3-small", dims: int | None = 4, enabl
                 "models": ["text-embedding-3-small"],
                 "dataEgressAllowed": True,
                 "enabled": True,
+                "contextMaxTokens": 500000,
             }
         ],
         logicalModels={

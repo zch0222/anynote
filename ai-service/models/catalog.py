@@ -41,6 +41,7 @@ class ProviderSnapshot(BaseModel):
     models: list[str] = Field(default_factory=list)
     data_egress_allowed: bool = False
     enabled: bool = False
+    context_max_tokens: int = Field(gt=0)
 
     model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
 
@@ -60,6 +61,11 @@ class LogicalModelMapping(BaseModel):
     supports_vision: bool = False
 
     model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+    @property
+    def carries_reasoning(self) -> bool:
+        """返回后续请求是否原样回传思考。"""
+        return self.reasoning_format != "none" and self.reasoning_passthrough == "original"
 
 
 class ModelCatalogSnapshot(BaseModel):
@@ -111,6 +117,15 @@ class ModelCatalogSnapshot(BaseModel):
         if provider.protocol != "openai_compatible":
             raise ModelConfigurationError()
         return provider, mapping.model.strip()
+
+    def context_max_tokens(self, logical_name: str) -> int:
+        """返回逻辑模型所属供应商的单次请求上下文上限。
+
+        :param logical_name: 逻辑模型名
+        :return: 上下文上限 token 数
+        """
+        provider, _model = self.resolve(logical_name, contains_knowledge=False)
+        return provider.context_max_tokens
 
     def resolve_embedding(self) -> tuple[ProviderSnapshot, str, int | None] | None:
         """解析 Embedding 运行时逻辑模型配置。

@@ -244,7 +244,7 @@ def snapshot(embedding: bool = False, dims: int | None = 3, **retrieval) -> Mode
     if embedding:
         providers.append(ProviderSnapshot(providerKey="p", displayName="p", protocol="openai_compatible",
                                           baseUrl="http://p", apiKey="k", models=["emb"],
-                                          dataEgressAllowed=True, enabled=True))
+                                          dataEgressAllowed=True, enabled=True, contextMaxTokens=500000))
         logical["embedding"] = LogicalModelMapping(provider="p", model="emb", enabled=True, dimensions=dims)
     return ModelCatalogSnapshot(version="1:0", providers=providers, logicalModels=logical, retrieval=retrieval)
 

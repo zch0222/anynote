@@ -52,6 +52,7 @@ def _vision_snapshot():
             models=["vision-model"],
             dataEgressAllowed=True,
             enabled=True,
+            contextMaxTokens=500000,
         )],
         logicalModels={"agent_main": LogicalModelMapping(
             provider="p",

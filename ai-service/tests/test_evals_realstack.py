@@ -79,6 +79,7 @@ def test_scripted_provider_and_binding_payloads():
     provider = scripted_provider_payload("m168-scripted-ab12", "http://anynote-m168-x:8000/v1")
     assert provider["enabled"] is True and provider["dataEgressAllowed"] is True
     assert provider["models"] == [realstack.SCRIPTED_MODEL] and provider["processReasoningMaxChars"] == 8000
+    assert provider["contextMaxTokens"] == 500000
     binding = scripted_binding("m168-scripted-ab12")
     assert binding == {"providerKey": "m168-scripted-ab12", "model": realstack.SCRIPTED_MODEL,
                        "reasoningFormat": "reasoning_content", "reasoningPassthrough": "original", "enabled": True}

@@ -5,7 +5,7 @@
 
 import asyncio
 
-from core.errors import BUDGET_EXHAUSTED_MESSAGE, INTERNAL_ERROR_MESSAGE
+from core.errors import CONTEXT_TOO_LONG_MESSAGE, INTERNAL_ERROR_MESSAGE
 from core.logger import get_logger
 from harness.action.plane import ActionPlane, FatalActionError
 from harness.action.registry import ToolRegistry
@@ -67,14 +67,15 @@ class Harness:
         revision = None
         try:
             await lifecycle.start()
+            context_limit = context.model_snapshot.context_max_tokens(context.logical_model)
             while True:
                 self._check_cancelled(context)
                 reason = wrap_up_reason(context)
                 tools = self._tools(context, terminal_only=reason is not None)
                 prepared = await self._builder.build(context, tools, turn_notes(context, reason), revision)
                 await chain.invoke(Hook.AFTER_PREPARE, context, prepared)
-                if prepared.token_count > context.runtime.context_tokens:
-                    raise RunStopped("BUDGET_CONTEXT_TOKENS", BUDGET_EXHAUSTED_MESSAGE)
+                if prepared.token_count > context_limit:
+                    raise RunStopped("BUDGET_CONTEXT_TOKENS", CONTEXT_TOO_LONG_MESSAGE)
                 await chain.invoke(Hook.BEFORE_MODEL, context, prepared)
                 if prepared.visual_dispatch is not None:
                     context.visual_dispatches.append(prepared.visual_dispatch)
@@ -127,7 +128,7 @@ class Harness:
         usage = TokenUsage()
         view: RunViewMiddleware = context.process_view
         async for chunk in self._model.stream(
-            context.request.model or context.agent.main_model,
+            context.logical_model,
             context.model_snapshot,
             prepared.messages,
             prepared.tools,

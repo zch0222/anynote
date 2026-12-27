@@ -1100,7 +1100,7 @@ def resolve_agent_case(
 
 
 def _unwrap_tool_blob(content: str) -> dict[str, Any] | None:
-    """去掉不可信内容定界符和工作区引用尾注并解析 JSON 对象。
+    """去掉不可信内容定界符并解析 JSON 对象。
 
     :param content: ContextBuilder 输出的 tool_result 文本
     :return: 解析后的字典；无法解析时返回 None
@@ -1108,7 +1108,6 @@ def _unwrap_tool_blob(content: str) -> dict[str, Any] | None:
     text = (content or "").strip()
     if text.startswith(f"{EVIDENCE_BEGIN}\n") and text.endswith(f"\n{EVIDENCE_END}"):
         text = text[len(EVIDENCE_BEGIN) + 1 : -len(EVIDENCE_END) - 1]
-    text = text.split("\n完整结果引用: ")[0].strip()
     try:
         parsed = json.loads(text)
     except ValueError:
@@ -1274,6 +1273,7 @@ def default_offline_snapshot(*, supports_vision: bool = True) -> ModelCatalogSna
                 models=["eval-main", "eval-fast"],
                 dataEgressAllowed=True,
                 enabled=True,
+                contextMaxTokens=500000,
             )
         ],
         logicalModels={

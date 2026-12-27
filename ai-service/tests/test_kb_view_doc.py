@@ -53,6 +53,7 @@ def _snapshot(supports_vision=True, egress=True):
             models=["vision"],
             dataEgressAllowed=egress,
             enabled=True,
+            contextMaxTokens=500000,
         )],
         logicalModels={"agent_main": LogicalModelMapping(
             provider="p",

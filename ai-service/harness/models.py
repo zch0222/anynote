@@ -473,6 +473,11 @@ class RunContext:
         return self.request.run_id
 
     @property
+    def logical_model(self) -> str:
+        """返回本次运行使用的逻辑模型名。"""
+        return self.request.model or self.agent.main_model
+
+    @property
     def elapsed_s(self) -> float:
         """返回运行已经经过的秒数。"""
         return time.monotonic() - self.monotonic_started
