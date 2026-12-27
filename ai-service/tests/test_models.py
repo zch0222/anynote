@@ -97,6 +97,50 @@ async def test_stream_retry_usage_and_tool_assembly():
     assert final.usage.total_tokens == 5
 
 
+@pytest.mark.parametrize("raw", [
+    '{"q": "笔记"',
+    '{"q": "笔记",}',
+    "not json",
+    "null",
+    "[]",
+    "[" * 100000,
+    '{"q": ' + "1" * 5000 + "}",
+    '{"q": "\\ud83d"}',
+], ids=["截断", "多余逗号", "不是 JSON", "空值", "数组", "嵌套过深", "数字过长", "半个字符转义"])
+async def test_unusable_tool_arguments_keep_raw_text_without_failing(raw):
+    """参数不能解析成对象时保留原文，同轮其他调用和用量不受影响。
+
+    :param raw: 模型输出的参数原文
+    @author 称霸幼儿园
+    """
+    calls = {"tool_calls": [
+        {"index": 0, "id": "bad", "function": {"name": "kb", "arguments": raw}},
+        {"index": 1, "id": "good", "function": {"name": "kb", "arguments": '{"q": "笔记"}'}},
+    ]}
+    content = sse(json.dumps({"choices": [{"delta": calls}]}), usage=True)
+    adapter = OpenAICompatibleAdapter(lambda timeout: httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _request: httpx.Response(200, content=content)), timeout=timeout,
+    ))
+
+    final = (await collect(adapter))[-1]
+
+    bad, good = final.tool_calls
+    assert (bad.call_id, bad.arguments, bad.raw_arguments) == ("bad", {}, raw)
+    assert (good.call_id, good.arguments, good.raw_arguments) == ("good", {"q": "笔记"}, None)
+    assert final.usage.total_tokens == 5
+
+
+def test_tool_arguments_merge_characters_split_across_fragments():
+    """分片拆开的字符合并还原，缺失一半的字符替换为占位符。
+
+    @author 称霸幼儿园
+    """
+    parse = OpenAICompatibleAdapter._tool_arguments
+    assert parse('{"q": "\ud83d' + '\ude00"}') == ({"q": "😀"}, None)
+    assert parse('{"q": "\ud83d"}') == ({"q": "\ufffd"}, None)
+    assert parse("") == ({}, None)
+
+
 async def test_output_failure_is_never_replayed():
     """已产生文本后的流错误不重放请求。"""
     requests = 0

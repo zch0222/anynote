@@ -6,11 +6,11 @@
 import asyncio
 import time
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from harness.action.policy import BoundAction, ReadOnlyActionPolicy
 from harness.action.preview import structured_preview
-from harness.action.registry import ToolOutput, ToolRegistry
+from harness.action.registry import ToolOutput, ToolRegistry, ToolSpec
 from harness.models import (
     ActionErrorCategory,
     ActionResult,
@@ -68,7 +68,7 @@ class ActionPlane:
         if spec is None:
             return self._failure(call, ActionErrorCategory.NOT_FOUND, started)
         try:
-            arguments = spec.args_model.model_validate(call.arguments)
+            arguments = self._validated(spec, call)
         except ValidationError as error:
             result = self._failure(call, ActionErrorCategory.INVALID_ARGUMENTS, started)
             result.content = error.json()
@@ -159,6 +159,18 @@ class ActionPlane:
         spec = self._registry.get(tool_name)
         declared = spec.full_result_chars if spec is not None else None
         return max(run.runtime.large_result_chars, declared or 0)
+
+    @staticmethod
+    def _validated(spec: ToolSpec, call: ToolCall) -> BaseModel:
+        """按工具参数模型校验本次调用。
+
+        :param spec: 工具定义
+        :param call: 模型工具请求
+        :return: 校验后的参数
+        """
+        if call.raw_arguments is not None:
+            return spec.args_model.model_validate_json(call.raw_arguments)
+        return spec.args_model.model_validate(call.arguments)
 
     @staticmethod
     def _duration(started: float) -> int:

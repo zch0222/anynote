@@ -5,13 +5,16 @@
 
 import asyncio
 import json
+import random
 
+import pytest
 from pydantic import BaseModel
 
 from harness.action.plane import ActionPlane, ToolExecutionError
 from harness.action.policy import ReadOnlyActionPolicy
 from harness.action.registry import ToolOutput, ToolRegistry, ToolSpec
 from harness.models import ActionErrorCategory, ActionStatus, EvidenceItem, ToolCall
+from models.openai_compatible import OpenAICompatibleAdapter
 from tests.conftest import make_run
 
 
@@ -93,6 +96,57 @@ async def test_invalid_arguments_do_not_execute_handler():
     )
     assert result.error_category == ActionErrorCategory.INVALID_ARGUMENTS
     assert called is False
+
+
+@pytest.mark.parametrize(("raw", "error_type"), [
+    ('{"query": "笔记"', "json_invalid"),
+    ("null", "model_type"),
+])
+async def test_unusable_raw_arguments_are_returned_with_standard_error(raw, error_type):
+    """参数原文不能解析成对象时处理器不执行，返回校验库的标准错误和原文位置。
+
+    :param raw: 参数原文
+    :param error_type: 预期错误类型
+    @author 称霸幼儿园
+    """
+    async def handler(_args, _action):
+        raise AssertionError("不应执行")
+
+    result = await ActionPlane(registry_with(handler)).execute(
+        make_run(["search"]), ToolCall(call_id="c1", name="search", raw_arguments=raw),
+    )
+
+    assert result.status == ActionStatus.FAILED
+    assert result.error_category == ActionErrorCategory.INVALID_ARGUMENTS
+    assert [item["type"] for item in json.loads(result.content)] == [error_type]
+
+
+async def test_random_argument_text_never_breaks_the_run():
+    """随机破坏参数文本后，要么正常执行，要么作为参数错误退回，且结果都能写进下一次请求。
+
+    @author 称霸幼儿园
+    """
+    async def handler(_args, _action):
+        return ToolOutput("ok")
+
+    plane, run, rng = ActionPlane(registry_with(handler)), make_run(["search"]), random.Random(20261228)
+    pieces = ['{', '}', '[', ']', '"', ',', ':', '\\', '\n', '\x00', '\ud83d', '\\ud83d', "null", "NaN", "1e999", "笔记", "😀"]
+    rejected = 0
+    for _ in range(3000):
+        raw = json.dumps({"query": rng.choice(["笔记", 'a"b', "😀", ""])}, ensure_ascii=rng.random() < 0.5)
+        for _step in range(rng.randint(0, 4)):
+            start = rng.randint(0, len(raw))
+            raw = raw[:start] + rng.choice(["", rng.choice(pieces)]) + raw[start + rng.randint(0, 3):]
+        arguments, kept = OpenAICompatibleAdapter._tool_arguments(raw)
+        result = await plane.execute(
+            run, ToolCall(call_id="c1", name="search", arguments=arguments, raw_arguments=kept),
+        )
+        assert result.status == ActionStatus.SUCCESS or result.error_category == ActionErrorCategory.INVALID_ARGUMENTS
+        json.dumps([arguments, kept, result.content], ensure_ascii=False).encode()
+        if kept is not None:
+            assert arguments == {} and result.status == ActionStatus.FAILED
+            rejected += 1
+    assert rejected > 500
 
 
 async def test_identity_policy_execution_and_large_observation():

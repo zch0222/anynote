@@ -203,12 +203,15 @@ class TokenUsage(BaseModel):
 class ToolCall(BaseModel):
     """模型发起的工具调用。
 
+    raw_arguments 只在参数不能解析成对象时保留模型输出的原文，此时 arguments 为空。
+
     @author 称霸幼儿园
     """
 
     call_id: str
     name: str = Field(min_length=1)
     arguments: dict[str, Any] = Field(default_factory=dict)
+    raw_arguments: str | None = None
 
     model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
 

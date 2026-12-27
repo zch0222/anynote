@@ -10,6 +10,7 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 import httpx
+from pydantic_core import from_json
 
 from core.config import HarnessRuntimeSettings
 from core.errors import MODEL_TIMEOUT_MESSAGE, MODEL_UNAVAILABLE_MESSAGE
@@ -357,15 +358,13 @@ class OpenAICompatibleAdapter:
         calls = []
         for index in sorted(fragments):
             fragment = fragments[index]
-            try:
-                arguments = json.loads(fragment["arguments"] or "{}")
-            except json.JSONDecodeError as error:
-                raise ModelServiceError(retryable=False) from error
+            arguments, raw_arguments = self._tool_arguments(fragment["arguments"])
             calls.append(
                 ToolCall(
                     call_id=fragment["id"] or f"call-{index}",
                     name=fragment["name"],
                     arguments=arguments,
+                    raw_arguments=raw_arguments,
                 )
             )
         yield ModelChunk(
@@ -489,6 +488,22 @@ class OpenAICompatibleAdapter:
                 fragment["name"] += function.get("name") or ""
                 fragment["arguments"] += function.get("arguments") or ""
         return "".join(text_parts), "".join(reasoning_parts), has_tool
+
+    @staticmethod
+    def _tool_arguments(text: str) -> tuple[dict[str, Any], str | None]:
+        """解析一次工具调用的参数文本，没有文本时视为空对象。
+
+        被分片拆开的字符先合并，不完整的字符替换为占位符。
+
+        :param text: 模型输出的参数文本
+        :return: （参数对象, 不能解析成对象时的原文）
+        """
+        text = text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+        try:
+            arguments = from_json(text or "{}")
+        except ValueError:
+            return {}, text
+        return (arguments, None) if isinstance(arguments, dict) else ({}, text)
 
     @staticmethod
     def _usage(value: dict[str, Any]) -> TokenUsage:

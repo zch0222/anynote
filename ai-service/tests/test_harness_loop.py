@@ -32,7 +32,7 @@ def _assert_final_tools(call: dict, run) -> None:
     assert names == expected
 
 
-def _tool_sse(name: str, arguments: dict) -> bytes:
+def _tool_sse(name: str, arguments: dict | str) -> bytes:
     """构造包含一次工具调用的 OpenAI SSE 响应。"""
     payload = {
         "choices": [{
@@ -41,7 +41,9 @@ def _tool_sse(name: str, arguments: dict) -> bytes:
                     "index": 0,
                     "id": f"call-{name}",
                     "type": "function",
-                    "function": {"name": name, "arguments": json.dumps(arguments, ensure_ascii=False)},
+                    "function": {"name": name, "arguments": (
+                        arguments if isinstance(arguments, str) else json.dumps(arguments, ensure_ascii=False)
+                    )},
                 }],
             },
         }],
@@ -280,6 +282,59 @@ async def test_knowledge_repeated_argument_errors_can_still_be_corrected():
     assert run.answer == "已找到[1]"
     assert run.answer_notices == []
     assert all(call["messages"][-1]["role"] == "tool" for call in model.calls[1:])
+
+
+async def test_broken_argument_json_is_returned_to_model_and_corrected():
+    """参数 JSON 不完整时运行继续，模型收到标准错误，改正后取得证据并作答。
+
+    @author 称霸幼儿园
+    """
+    replies = [
+        _tool_sse("search", '{"query": "笔记"'),
+        _tool_sse("search", {"query": "笔记"}),
+        'data: {"choices":[{"delta":{"content":"已找到"}}]}\n\ndata: [DONE]\n\n'.encode(),
+    ]
+    bodies = []
+
+    def model_handler(request):
+        bodies.append(json.loads(request.content))
+        return httpx.Response(200, content=replies[len(bodies) - 1])
+
+    model = OpenAICompatibleAdapter(
+        lambda timeout: httpx.AsyncClient(transport=httpx.MockTransport(model_handler), timeout=timeout)
+    )
+    run = make_run(["search"])
+    run.model_snapshot = model_snapshot()
+
+    events = await collect_events(make_harness(model, _evidence_registry()), run)
+
+    finished = [event.data["errorCategory"] for event in events if event.type == "tool.finished"]
+    assert finished == ["INVALID_ARGUMENTS", None]
+    assert (run.outcome, run.answer) == (RunOutcome.ANSWERED, "已找到")
+    call, observation = bodies[1]["messages"][-2:]
+    assert call["tool_calls"][0]["function"]["arguments"] == "{}"
+    assert "Invalid JSON: EOF while parsing an object" in observation["content"]
+    assert not any(event.type == "error" for event in events)
+
+
+async def test_terminal_tool_with_broken_arguments_still_reports_not_found():
+    """未找到终态工具不读取参数，参数损坏时照常交付未找到。
+
+    @author 称霸幼儿园
+    """
+    content = _tool_sse("report_not_found", "{")
+    model = OpenAICompatibleAdapter(lambda timeout: httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _request: httpx.Response(200, content=content)), timeout=timeout,
+    ))
+    run = make_run()
+    run.agent = load_agent("knowledge-retrieval").model_copy(update={"tools": []})
+    run.model_snapshot = model_snapshot()
+    run.scope_summary = "默认范围"
+
+    await collect_events(make_harness(model), run)
+
+    assert run.outcome == RunOutcome.NOT_FOUND
+    assert run.answer == "未找到相关内容。已查询范围：默认范围"
 
 
 async def test_caller_cancellation_stops_model_and_finishes_cancelled():
