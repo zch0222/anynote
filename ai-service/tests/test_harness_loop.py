@@ -4,19 +4,48 @@
 """
 
 import asyncio
+import json
+
+import httpx
 
 from agents import load_agent
 from core.config import HarnessRuntimeSettings
 from harness.action.registry import ToolOutput, ToolRegistry, ToolSpec
 from harness.events import EventBus
 from harness.models import EvidenceItem, ModelChunk, RunOutcome, RunState, TokenUsage, ToolCall
+from models.openai_compatible import OpenAICompatibleAdapter
 from models.scripted import ScriptedModel, ScriptStep
 from tests.conftest import collect_events, make_harness, make_run
 from tests.test_action import SearchArgs
+from tests.test_models import snapshot as model_snapshot
 
 
 def visible(events):
     return [event for event in events if not event.type.startswith("trace.")]
+
+
+def _assert_final_tools(call: dict, run) -> None:
+    """断言收束轮只保留当前 Agent 的终态工具。"""
+    names = [item["function"]["name"] for item in call["tools"]]
+    expected = [run.agent.terminal_tool] if run.agent.terminal_tool else []
+    assert names == expected
+
+
+def _tool_sse(name: str, arguments: dict) -> bytes:
+    """构造包含一次工具调用的 OpenAI SSE 响应。"""
+    payload = {
+        "choices": [{
+            "delta": {
+                "tool_calls": [{
+                    "index": 0,
+                    "id": f"call-{name}",
+                    "type": "function",
+                    "function": {"name": name, "arguments": json.dumps(arguments, ensure_ascii=False)},
+                }],
+            },
+        }],
+    }
+    return f"data: {json.dumps(payload, ensure_ascii=False)}\n\ndata: [DONE]\n\n".encode()
 
 
 async def test_normal_completion_emits_ordered_events_and_usage():
@@ -119,8 +148,8 @@ async def test_model_turn_budget_exhaustion_fails_with_error():
     assert len(model.calls) == 1
 
 
-async def test_no_progress_forces_final_answer_without_tools():
-    """连续三轮无新证据后收束，最终模型调用不再携带工具。"""
+async def test_no_progress_forces_final_answer_with_terminal_tools_only():
+    """连续三轮无新证据后收束，最终模型调用只保留终态工具。"""
     registry = ToolRegistry()
 
     async def handler(_args, _action):
@@ -139,7 +168,7 @@ async def test_no_progress_forces_final_answer_without_tools():
     run = make_run(["search"])
     events = await collect_events(make_harness(model, registry), run)
     assert run.stalled_rounds == 3
-    assert model.calls[-1]["tools"] == []
+    _assert_final_tools(model.calls[-1], run)
     assert events[-1].data["outcome"] == "ANSWERED"
 
 
@@ -470,8 +499,8 @@ async def test_similar_calls_with_new_evidence_complete_all_six_rounds():
     assert not any(event.type == "error" for event in events)
 
 
-async def test_model_turn_limit_uses_one_final_answer_turn_without_tools():
-    """第三轮达到模型轮数上限时不提供工具并记录收束原因。
+async def test_model_turn_limit_uses_one_final_answer_turn_with_terminal_tools():
+    """第三轮达到模型轮数上限时只保留终态工具并记录收束原因。
 
     @author 称霸幼儿园
     """
@@ -485,7 +514,7 @@ async def test_model_turn_limit_uses_one_final_answer_turn_without_tools():
     events = await collect_events(make_harness(model, _evidence_registry()), run)
 
     assert run.outcome == RunOutcome.ANSWERED
-    assert model.calls[-1]["tools"] == []
+    _assert_final_tools(model.calls[-1], run)
     model_traces = [event for event in events if event.type == "trace.model"]
     assert model_traces[-1].data["attributes"]["wrapUp"] == "BUDGET_MODEL_TURNS"
 
@@ -501,7 +530,7 @@ async def test_final_turn_tool_call_is_not_executed_and_uses_wrap_up_reason():
     events = await collect_events(make_harness(model, _evidence_registry()), run)
 
     error = next(event for event in events if event.type == "error")
-    assert model.calls[0]["tools"] == []
+    _assert_final_tools(model.calls[0], run)
     assert run.tool_calls == 0
     assert run.outcome == RunOutcome.FAILED
     assert error.data["category"] == "BUDGET_MODEL_TURNS"
@@ -530,7 +559,7 @@ async def test_parallel_calls_over_tool_limit_return_failure_and_continue():
     assert run.outcome == RunOutcome.ANSWERED
     assert run.tool_calls == 4
     assert len(model.calls) == 2
-    assert model.calls[-1]["tools"] == []
+    _assert_final_tools(model.calls[-1], run)
     action_trace = next(event for event in events if event.type == "trace.action")
     actions = action_trace.data["attributes"]["actions"]
     assert len(actions) == 5
@@ -539,7 +568,7 @@ async def test_parallel_calls_over_tool_limit_return_failure_and_continue():
 
 
 async def test_three_rounds_without_new_evidence_then_wrap_up():
-    """连续三轮没有新证据后第四轮不提供工具并记录 NO_PROGRESS。
+    """连续三轮没有新证据后第四轮只保留终态工具并记录 NO_PROGRESS。
 
     @author 称霸幼儿园
     """
@@ -562,6 +591,45 @@ async def test_three_rounds_without_new_evidence_then_wrap_up():
 
     assert run.outcome == RunOutcome.ANSWERED
     assert len(model.calls) == 4
-    assert model.calls[-1]["tools"] == []
+    _assert_final_tools(model.calls[-1], run)
     model_traces = [event for event in events if event.type == "trace.model"]
     assert model_traces[-1].data["attributes"]["wrapUp"] == "NO_PROGRESS"
+
+
+async def test_knowledge_final_turn_requests_terminal_tool_and_delivers_not_found():
+    """连续无证据后请求体只含 report_not_found，并交付固定文案和查询范围。
+
+    @author 称霸幼儿园
+    """
+    registry = ToolRegistry()
+
+    async def search_handler(_args, _action):
+        return ToolOutput("same")
+
+    registry.register(ToolSpec("search", "搜索", "搜索", SearchArgs, search_handler))
+    bodies = []
+
+    def model_handler(request):
+        body = json.loads(request.content)
+        bodies.append(body)
+        if "tools" not in body:
+            return httpx.Response(400)
+        if len(bodies) <= 3:
+            return httpx.Response(200, content=_tool_sse("search", {"query": "q"}))
+        return httpx.Response(200, content=_tool_sse("report_not_found", {}))
+
+    model = OpenAICompatibleAdapter(
+        lambda timeout: httpx.AsyncClient(transport=httpx.MockTransport(model_handler), timeout=timeout)
+    )
+    run = make_run(["search"])
+    run.agent = load_agent("knowledge-retrieval").model_copy(update={"tools": ["search"]})
+    run.model_snapshot = model_snapshot()
+    run.scope_summary = "默认范围"
+
+    events = await collect_events(make_harness(model, registry), run)
+
+    assert [item["function"]["name"] for item in bodies[-1]["tools"]] == ["report_not_found"]
+    assert "没有直接相关证据时调用 report_not_found" in bodies[-1]["messages"][-1]["content"]
+    assert run.outcome == RunOutcome.NOT_FOUND
+    assert run.answer == "未找到相关内容。已查询范围：默认范围"
+    assert events[-1].data["answerNotices"] == []

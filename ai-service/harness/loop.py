@@ -70,7 +70,7 @@ class Harness:
             while True:
                 self._check_cancelled(context)
                 reason = wrap_up_reason(context)
-                tools = [] if reason else self._tools(context)
+                tools = self._tools(context, terminal_only=reason is not None)
                 prepared = await self._builder.build(context, tools, turn_notes(context, reason), revision)
                 await chain.invoke(Hook.AFTER_PREPARE, context, prepared)
                 if prepared.token_count > context.runtime.context_tokens:
@@ -210,9 +210,14 @@ class Harness:
         await chain.invoke(Hook.AFTER_VERIFY, context, verdict)
         return verdict
 
-    def _tools(self, context: RunContext) -> list[dict]:
-        """返回普通轮可用的业务工具与无参数未找到终态工具。"""
-        tools = self._registry.definitions(context.agent.tools)
+    def _tools(self, context: RunContext, terminal_only: bool = False) -> list[dict]:
+        """返回当前轮工具定义，收束轮只保留无参数未找到终态工具。
+
+        :param context: 当前运行
+        :param terminal_only: 是否排除全部业务工具
+        :return: 模型请求携带的工具定义
+        """
+        tools = [] if terminal_only else self._registry.definitions(context.agent.tools)
         if context.agent.terminal_tool:
             tools.append({
                 "type": "function",

@@ -5,7 +5,7 @@
 
 from harness.models import RunContext
 
-WRAP_UP_HINT = "请使用本次运行已经获得的证据直接作答，不再调用工具。"
+WRAP_UP_HINT = "请使用本次运行已经获得的证据直接作答，不再调用业务工具；没有直接相关证据时调用 report_not_found。"
 NO_PROGRESS_HINT = "上一轮没有新增证据，请更换方法或参数。"
 
 
