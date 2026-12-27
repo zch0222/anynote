@@ -135,7 +135,7 @@
 
 #### R11 · `[Pre-existing][已修复 2026-12-27]` 离线 OCR 测试硬编码 `max_memory_mb=2048` 在 Linux 容器下失败
 
-**修复结果**：该用例改为读取 `IndexerRuntimeSettings().ocr_max_memory_mb`。同时修掉同文件的另一个原因：`_extract` 在测试进程内执行子进程入口，把测试进程的内存硬上限降到 512MB，之后启动的真实 OCR 子进程继承这个上限而失败。`test_evals_corpus_v2.py` 的真实 OCR 用例仍使用默认 512MB，未改。
+**修复结果**：该用例改为读取 `IndexerRuntimeSettings().ocr_max_memory_mb`。同时修掉同文件的另一个原因：`_extract` 在测试进程内执行子进程入口，把测试进程的内存硬上限降到 512MB，之后启动的真实 OCR 子进程继承这个上限而失败。`test_evals_corpus_v2.py` 的真实 OCR 用例原用默认 512MB，同日改读同一配置；其余使用默认值的调用都没有开启 OCR。
 
 - **来源**：[`m16-8-b-v1/refuter.md`](../../../agent-review/m16-8-b-v1/refuter.md#L78)（`reviewer.md` #11，保留 Pre-existing）
 - **当前代码**：[`ai-service/tests/test_pdf_ocr.py:330-345`](../../../ai-service/tests/test_pdf_ocr.py#L330-L345)（第 337 行）
