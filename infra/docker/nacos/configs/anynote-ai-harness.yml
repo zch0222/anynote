@@ -1,6 +1,4 @@
 harness:
-  model-turns: 8
-  tool-calls: 16
   wall-clock-s: 90
   tool-timeout-s: 30
   connect-timeout-s: 3
