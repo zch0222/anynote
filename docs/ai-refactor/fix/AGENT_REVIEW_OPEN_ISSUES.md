@@ -3,8 +3,8 @@
 > 文档版本：v1.0 | 创建与代码核对日期：2026-12-12
 > 核对基线：`dev` @ `a22bbb0d`
 > 审查来源：[`agent-review/m16-8-b-v1/`](../../../agent-review/m16-8-b-v1/refuter.md)、[`agent-review/indexer-stateless/`](../../../agent-review/indexer-stateless/refuter.md)、[`agent-review/resume-scorer-repair/`](../../../agent-review/resume-scorer-repair/refuter.md)（共 3 个审查批次、19 条复核结论）
-> 当前状态：**待排期处理** — 已修复或关闭 **12 条**，剩余 **7 条未修复**（**1 条 Important**、**3 条 Nit**、**3 条 Pre-existing**）
-> 范围：全部 7 条剩余问题均位于 `ai-service/`（评测运行器、语料造数、OCR、索引重建、评分器与离线测试）；R01、R03、R04、R08 已于 2026-12-26 随 Harness 简化删除对应规则而关闭，本文保留其原始分析作为历史记录。
+> 当前状态：**待排期处理** — 已修复或关闭 **13 条**，剩余 **6 条未修复**（**1 条 Important**、**3 条 Nit**、**2 条 Pre-existing**）
+> 范围：全部 6 条剩余问题均位于 `ai-service/`（评测运行器、语料造数、OCR、索引重建与评分器）；R01、R03、R04、R08 已于 2026-12-26 随 Harness 简化删除对应规则而关闭，R11 已于 2026-12-27 修复，本文保留其原始分析作为历史记录。
 
 ---
 
@@ -16,10 +16,10 @@
 |---|---:|---:|---:|---|
 | **Important（已确认）** | 9 | 8 | **1** | R01 随注入词表与改写规则删除而关闭；剩余 R02 |
 | **Nit（含复核降级）** | 6 | 3 | **3** | R03、R04 随对应校验规则删除而关闭 |
-| **Pre-existing** | 4 | 1 | **3** | R08 随静态注入词表删除而关闭，安全边界保留定界隔离、只读工具与固定范围 |
-| **合计** | **19** | **12** | **7** | — |
+| **Pre-existing** | 4 | 2 | **2** | R08 随静态注入词表删除而关闭，安全边界保留定界隔离、只读工具与固定范围；R11 已修复 |
+| **合计** | **19** | **13** | **6** | — |
 
-### 1.2 剩余未修复问题总表（7 条）
+### 1.2 剩余未修复问题总表（6 条）
 
 | 编号 | 级别 | 来源批次 | 代码位置（`a22bbb0d`） | 问题描述 | 建议修法 |
 |---|---|---|---|---|---|
@@ -29,7 +29,6 @@
 | **R07** | Nit | [`m16-8-b-v1`](../../../agent-review/m16-8-b-v1/refuter.md#L76) #10 | [`ocr.py:49`](../../../ai-service/indexing/parsers/ocr.py#L49)、[147](../../../ai-service/indexing/parsers/ocr.py#L147) | `_recognize` 仅判断 `if boxes is None:` 未守卫 `len(boxes) == 0`，`_restore_ctc_spaces` 未显式校验 `len(text) != len(columns)` | 可选防御性补齐；复核已确认 RapidOCR 1.4.4 与 `decoded != text` 当前无越界行为 |
 | **R09** | Pre-existing [安全] | [`resume-scorer-repair`](../../../agent-review/resume-scorer-repair/refuter.md#L31) #5 | [`scorer.py:1247-1316`](../../../ai-service/evals/scorer.py#L1247-L1316) | `LLMJudgeScorer` 未对不可信回答原文及引用证据正文做定界隔离或抗提示词注入约束，`--use-judge` 在注入题中可能被劫持评分或破坏 JSON | 在 `SYSTEM_PROMPT` 补抗注入约束，在 `build_messages` 中用显式不可信数据定界包裹 `answer` 与 `evidence.content` |
 | **R10** | Pre-existing | [`indexer-stateless`](../../../agent-review/indexer-stateless/refuter.md#L26) #1 | [`pipeline.py:499`](../../../ai-service/indexing/pipeline.py#L499)、[512](../../../ai-service/indexing/pipeline.py#L512) | `run_rebuild()` 仅捕获 `except Exception:`，遇 `asyncio.CancelledError` 时不会清理已创建的 attempt 物理索引，重复取消会累积残留索引 | 在 `except BaseException:`（或显式 `asyncio.CancelledError`）中异步清理未激活的 attempt 物理索引后再重抛 |
-| **R11** | Pre-existing | [`m16-8-b-v1`](../../../agent-review/m16-8-b-v1/refuter.md#L78) #11 | [`test_pdf_ocr.py:337`](../../../ai-service/tests/test_pdf_ocr.py#L337) | 既有离线 OCR 用例 `test_real_rapidocr_reads_image_only_pdf_offline` 硬编码 `max_memory_mb=2048`，Linux 容器下因 RapidOCR VmPeak ~5.15GiB 触发 `RLIMIT_AS` 失败 | 改为读取 `IndexerRuntimeSettings().ocr_max_memory_mb`（6144MB），与同文件后续真实 OCR 用例保持一致 |
 
 ---
 
@@ -134,7 +133,9 @@
 - **现状**：Python 3.8+ 中 `asyncio.CancelledError` 继承自 `BaseException` 而非 `Exception`。全量重建在导出、写入、核验或别名切换阶段被取消时不会进入 `except Exception:` 清理分支，导致已创建的 `attempt_id` 物理索引残留，多次中断持续累积。
 - **建议修法**：在 `run_rebuild()` 的 `try` 块中捕获 `BaseException`（或在 `except asyncio.CancelledError:` 分支中先清理未激活的 `new_item_idx` / `new_chunk_idx`），再 `raise`。
 
-#### R11 · `[Pre-existing]` 离线 OCR 测试硬编码 `max_memory_mb=2048` 在 Linux 容器下失败
+#### R11 · `[Pre-existing][已修复 2026-12-27]` 离线 OCR 测试硬编码 `max_memory_mb=2048` 在 Linux 容器下失败
+
+**修复结果**：该用例改为读取 `IndexerRuntimeSettings().ocr_max_memory_mb`。同时修掉同文件的另一个原因：`_extract` 在测试进程内执行子进程入口，把测试进程的内存硬上限降到 512MB，之后启动的真实 OCR 子进程继承这个上限而失败。`test_evals_corpus_v2.py` 的真实 OCR 用例仍使用默认 512MB，未改。
 
 - **来源**：[`m16-8-b-v1/refuter.md`](../../../agent-review/m16-8-b-v1/refuter.md#L78)（`reviewer.md` #11，保留 Pre-existing）
 - **当前代码**：[`ai-service/tests/test_pdf_ocr.py:330-345`](../../../ai-service/tests/test_pdf_ocr.py#L330-L345)（第 337 行）
@@ -154,7 +155,7 @@
 
 ---
 
-## 4. 附录：三批次审查中已修复或关闭项归档（12 条）
+## 4. 附录：三批次审查中已修复或关闭项归档（13 条）
 
 便于对照 `agent-review/` 全量 19 条结论的闭环情况：
 
@@ -164,6 +165,7 @@
 | `m16-8-b-v1` | R03（Nit） | 纯注入全删后丢失专门缺口 | 2026-12-26 Harness 简化 | 对应清理函数与缺口随词表删除 |
 | `m16-8-b-v1` | R04（Nit） | 负向短语短路早于引用校验 | 2026-12-26 Harness 简化 | 生产短语短路删除，判断移至评分器 |
 | `m16-8-b-v1` | R08（Pre-existing） | 静态双英文 marker 可绕过 | 2026-12-26 Harness 简化 | 静态词表不再作为安全边界，保留结构性隔离与只读权限边界 |
+| `m16-8-b-v1` | R11（Pre-existing） | 离线 OCR 用例写死 2048MB 内存上限 | 2026-12-27 `test_pdf_ocr.py` 内存上限修复 | 用例读取产品 OCR 配置值，测试进程不再给自己设上限；默认线程数下 30 条全部通过 |
 | `m16-8-b-v1` | #1（Important） | 增量页内原地修改 `self._failed_changes` 导致异常写脏失败水位与淘汰历史记录 | `4b917509` | 已移除 `_failed_changes*` 与 ES 失败窗口，改局部 `committed_cursor` 逐页提交纯水位 |
 | `m16-8-b-v1` | #2（Nit 降级） | `_normalize_failed_changes` 将空 `failed_at` 规整为 `""` 触发 ES `date` 映射报错 | `4b917509` | 已删除 `_normalize_failed_changes` 及 `es_store.py` 失败数组映射 |
 | `m16-8-b-v1` | #3（Important） | 单库对账用开始前快照覆盖并发增量写入的其他库失败记录 | `4b917509` | `run_reconcile` 全程零读写 `kn_meta/cursor` |
