@@ -825,7 +825,6 @@ public class AgentRunServiceImpl implements AgentRunService {
             return BUDGET_EXHAUSTED_MESSAGE;
         }
         return switch (value) {
-            case "NO_PROGRESS" -> BUDGET_EXHAUSTED_MESSAGE;
             case "MODEL_TIMEOUT" -> MODEL_TIMEOUT_MESSAGE;
             case "MODEL_UNAVAILABLE" -> MODEL_UNAVAILABLE_MESSAGE;
             case "EMPTY_MODEL_OUTPUT" -> EMPTY_MODEL_OUTPUT_MESSAGE;
