@@ -264,14 +264,18 @@ export function agentRetrievalTests(mobile: boolean) {
 
       // 修饰键点击仍是浏览器原生新标签页，地址回到完整页面
       if (mobile) await page.getByRole("button", { name: "关闭" }).click();
-      const popupPromise = page.context().waitForEvent("page");
+      const notePath = `${mobile ? "/m" : ""}/notes/${fixture.baseId}/${fixture.noteId}`;
+      const openedPromise = page.context().waitForEvent("response", (response) => {
+        const url = new URL(response.url());
+        return (
+          response.request().isNavigationRequest() &&
+          url.pathname === notePath &&
+          url.searchParams.has("section")
+        );
+      });
       await inline.click({ modifiers: ["Control"] });
-      const popup = await popupPromise;
-      await popup.waitForLoadState();
-      await expect(popup).toHaveURL(
-        new RegExp(`${mobile ? "/m" : ""}/notes/${fixture.baseId}/${fixture.noteId}\\?section=`),
-      );
-      await popup.close();
+      expect((await openedPromise).status()).toBe(200);
+      await expect(page).toHaveURL(new RegExp(`${mobile ? "/m" : ""}/ai/chat`));
     });
 
     /** 桌面侧栏：同一资源只开一个标签，刷新后恢复标签与展开状态。 */
