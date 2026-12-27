@@ -3,10 +3,12 @@
 @author 称霸幼儿园
 """
 
+import asyncio
 import base64
 import hashlib
 import json
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
@@ -17,7 +19,9 @@ from harness.context.manifest import ContextManifest, ManifestEntry
 from harness.context.policy import EVIDENCE_BEGIN, EVIDENCE_END, PLATFORM_RULES
 from harness.models import (
     ChatMessage,
+    Observation,
     RunContext,
+    ToolCall,
     ToolExchange,
     VisualAttachment,
     VisualDispatchRecord,
@@ -25,12 +29,29 @@ from harness.models import (
 from harness.verdict import Revision
 from models.catalog import ModelConfigurationError
 
+RESULT_OMITTED = json.dumps(
+    {"omittedHint": "这条结果放不下，已省略；需要时缩小范围重新调用。"},
+    ensure_ascii=False,
+)
+
+
+def _is_json(content: str) -> bool:
+    """判断文本是否为合法 JSON。"""
+    try:
+        json.loads(content)
+    except (TypeError, ValueError):
+        return False
+    return True
+
 
 class TokenCounter(Protocol):
     """token 计数接口。"""
 
     def count(self, content: str) -> int:
         """计算文本 token 数。"""
+
+    def truncate(self, content: str, budget: int) -> str:
+        """按 token 预算保留文本前缀。"""
 
 
 class TiktokenCounter:
@@ -48,7 +69,17 @@ class TiktokenCounter:
         :param content: 文本
         :return: token 数
         """
-        return len(self._encoding.encode(content))
+        return len(self._encoding.encode(content, disallowed_special=()))
+
+    def truncate(self, content: str, budget: int) -> str:
+        """编码一次并按 token 预算返回原文前缀。
+
+        :param content: 待截断文本
+        :param budget: 最大 token 数
+        :return: 不超过预算的文本前缀
+        """
+        tokens = self._encoding.encode(content, disallowed_special=())
+        return self._encoding.decode(tokens[: max(0, budget)])
 
 
 @dataclass
@@ -74,6 +105,7 @@ class _Layer:
     transform: str = "ORIGINAL"
     permission_basis: str | None = None
     referenced_content: str | None = None
+    preserved_suffix: str = ""
 
 
 @dataclass
@@ -110,23 +142,47 @@ class ContextBuilder:
         :param revision: 上一版回答与退回原因
         :return: 编译后的上下文
         """
+        return await asyncio.to_thread(self._build_sync, run, tools, notes, revision)
+
+    def _build_sync(
+        self,
+        run: RunContext,
+        tools: list[dict[str, Any]],
+        notes: list[str] | None,
+        revision: Revision | None,
+    ) -> CompiledContext:
+        """同步分配上下文预算并编译消息。
+
+        :param run: 当前运行
+        :param tools: 本轮工具定义
+        :param notes: 位于消息末尾的状态提示
+        :param revision: 上一版回答与退回原因
+        :return: 编译后的上下文
+        """
         visual_attachments, visual_dispatch = self._current_visuals(run)
         visual_tokens = sum(item.meta.estimated_tokens for item in visual_attachments)
+        visual_text = self._visual_text(visual_attachments) if visual_attachments else None
         history = list(run.history) if run.agent.context_policy.get("history_enabled", True) else []
         history_layers = [self._history_layer(index, item) for index, item in enumerate(history)]
         trailing = self._trailing_messages(notes or [], revision)
         high = [*self._fixed_layers(run, tools), self._question_layer(run)]
-        fixed_tokens = sum(
-            self._counter.count(item.referenced_content if item.referenced_content is not None else item.content)
-            for item in high
-        )
-        trailing_tokens = sum(self._counter.count(str(item["content"])) for item in trailing)
-        remaining = max(0, run.runtime.context_tokens - fixed_tokens - visual_tokens - trailing_tokens)
-        initial_exchanges, exchanges, selected_history = self._select_layers(run, history_layers, remaining)
-        visual_text = self._visual_text(visual_attachments) if visual_attachments else None
-        exchanges, selected_history, messages, token_count = self._fit_envelope(
-            run, high, selected_history, initial_exchanges, exchanges, trailing, tools, visual_text, visual_tokens
-        )
+        window = run.runtime.context_tokens
+
+        def measure(messages: list[dict[str, Any]]) -> int:
+            return self._count_message_tokens([*messages, *trailing], tools, visual_text, visual_tokens)
+
+        free = window - measure(self._compile_messages(high, []))
+        reserved = self._latest_reserve(run.tool_exchanges, window // 4)
+        selected_history = self._fit_history(history_layers, min(window // 4, free // 2, free - reserved))
+        base = self._compile_messages(high, selected_history)
+        budget = free - sum(self._cost({"role": "user", "content": item.content}) for item in selected_history)
+        for _attempt in range(3):
+            exchanges = self._exchange_messages(run.tool_exchanges, budget)
+            messages = [*base, *exchanges.messages]
+            token_count = measure(messages)
+            if token_count <= window:
+                break
+            budget = min(budget, exchanges.used) - (token_count - window)
         if visual_attachments:
             messages.append(self._visual_message(visual_attachments, visual_text))
         messages.extend(trailing)
@@ -142,74 +198,51 @@ class ContextBuilder:
         )
         return CompiledContext(messages, manifest, token_count, tools, visual_dispatch)
 
-    def _select_layers(
-        self,
-        run: RunContext,
-        history_layers: list[_Layer],
-        remaining: int,
-    ) -> tuple[_CompiledExchanges, _CompiledExchanges, list[_Layer]]:
-        """在工具交换与最近整条规定历史之间分配可用窗口。"""
-        initial = self._exchange_messages(run.tool_exchanges, remaining // 2)
-        history_budget = min(max(0, remaining - initial.used), run.runtime.context_tokens // 4)
-        selected_history = self._fit_history(history_layers, history_budget)
-        history_used = sum(self._counter.count(item.content) for item in selected_history)
-        exchanges = initial
-        if initial.degraded and remaining - initial.used - history_used > 0:
-            exchanges = self._exchange_messages(run.tool_exchanges, max(0, remaining - history_used))
-        return initial, exchanges, selected_history
+    def _cost(self, value: Any) -> int:
+        """按实际发给模型的序列化形式计量。"""
+        return self._counter.count(json.dumps(value, ensure_ascii=False))
 
-    def _fit_envelope(
-        self,
-        run: RunContext,
-        high: list[_Layer],
-        history: list[_Layer],
-        initial: _CompiledExchanges,
-        exchanges: _CompiledExchanges,
-        trailing: list[dict[str, Any]],
-        tools: list[dict[str, Any]],
-        visual_text: str | None,
-        visual_tokens: int,
-    ) -> tuple[_CompiledExchanges, list[_Layer], list[dict[str, Any]], int]:
-        """按完整消息信封继续收缩工具交换，再省略最早历史。"""
-        while True:
-            messages = self._compile_messages(high, history)
-            messages.extend(exchanges.messages)
-            token_count = self._count_message_tokens([*messages, *trailing], tools, visual_text, visual_tokens)
-            overflow = token_count - run.runtime.context_tokens
-            if overflow > 0 and exchanges is not initial:
-                initial_messages = self._compile_messages(high, history)
-                initial_messages.extend(initial.messages)
-                initial_count = self._count_message_tokens(
-                    [*initial_messages, *trailing], tools, visual_text, visual_tokens
-                )
-                if initial_count <= run.runtime.context_tokens:
-                    return initial, history, initial_messages, initial_count
-                exchanges = initial
-                continue
-            if overflow <= 0:
-                return exchanges, history, messages, token_count
-            if exchanges.messages:
-                reduced = self._exchange_messages(run.tool_exchanges, max(0, exchanges.used - overflow))
-                if reduced.used < exchanges.used or len(reduced.messages) < len(exchanges.messages):
-                    exchanges = reduced
-                    continue
-            if history:
-                history = history[1:]
-                continue
-            return exchanges, history, messages, token_count
+    def _latest_reserve(self, exchanges: list[ToolExchange], result_cap: int) -> int:
+        """返回最近一轮优先于历史占用的 token：调用、思考，以及有上限的结果正文。"""
+        if not exchanges:
+            return 0
+        latest = exchanges[-1]
+        results = sum(
+            self._cost(self._wrap_untrusted("".join(self._result_text(item))))
+            for item in latest.observations
+        )
+        return self._envelope(latest)[1] + min(results, result_cap)
 
     def _fit_history(self, layers: list[_Layer], budget: int) -> list[_Layer]:
-        """从最近一条开始按预算保留连续且完整的历史消息。"""
-        selected = []
-        remaining = budget
+        """从最近一条往回取整条历史，最近一条单独超预算时截断并标记。"""
+        selected: list[_Layer] = []
+        remaining = max(0, budget)
         for layer in reversed(layers):
-            tokens = self._counter.count(layer.content)
-            if tokens > remaining:
-                break
+            cost = self._cost({"role": "user", "content": layer.content})
+            if cost > remaining:
+                truncated = self._truncate_history(layer, remaining) if not selected else None
+                return [truncated] if truncated else selected[::-1]
             selected.append(layer)
-            remaining -= tokens
-        selected.reverse()
-        return selected
+            remaining -= cost
+        return selected[::-1]
+
+    def _truncate_history(self, layer: _Layer, budget: int) -> _Layer | None:
+        """只截最近历史正文，截断标记与历史引用说明完整保留。
+
+        :param layer: 最近一条历史层
+        :param budget: 历史可用的 token 预算
+        :return: 截断后的历史层，固定后缀放不下时返回空值
+        """
+        suffix = "\n[历史消息已截断]" + layer.preserved_suffix
+        body = layer.content[: len(layer.content) - len(layer.preserved_suffix)]
+        kept = budget
+        while kept > 0:
+            content = self._counter.truncate(body, kept) + suffix
+            cost = self._cost({"role": "user", "content": content})
+            if cost <= budget:
+                return replace(layer, content=content, transform="TRUNCATED")
+            kept = min(kept - 1, kept * budget // cost)
+        return None
 
     @staticmethod
     def _question_layer(run: RunContext) -> _Layer:
@@ -354,14 +387,16 @@ class ContextBuilder:
     @staticmethod
     def _history_layer(index: int, message: ChatMessage) -> _Layer:
         content = f"{message.role}: {message.content}"
+        preserved_suffix = ""
         if message.citations:
             citations = "、".join(
                 f"[{citation.index}] {citation.title or '未命名来源'}" for citation in message.citations
             )
-            content += (
+            preserved_suffix = (
                 f"\n这条回答里的编号只对当时有效：{citations}。"
                 "本轮只能引用本轮工具结果的 evidenceId。"
             )
+            content += preserved_suffix
         return _Layer(
             scope="conversation",
             source_type="history",
@@ -371,6 +406,7 @@ class ContextBuilder:
             version="1",
             selected_reason="会话历史",
             transform="ORIGINAL",
+            preserved_suffix=preserved_suffix,
         )
 
     @staticmethod
@@ -405,151 +441,163 @@ class ContextBuilder:
         )
 
     def _exchange_messages(self, exchanges: list[ToolExchange], budget: int) -> _CompiledExchanges:
-        """按最终安全表示编译工具交换，必要时从最早开始省略完整交换。
+        """从最近一轮往回装：放得下的整轮保留，第一个放不下的轮次收缩结果，更早的整轮省略。
 
         :param exchanges: 按轮记录的原始工具交互
-        :param budget: 调用层与最终包装结果层共享的 token 预算
-        :return: 成对消息、清单层、实际层用量与降级标记
+        :param budget: 工具轮次可用的 token 预算
+        :return: 成对消息、清单层、实际用量与是否有收缩或省略
         """
-        selected = list(exchanges)
-        while True:
-            compiled = self._compile_exchange_selection(selected, budget)
-            if len(selected) < len(exchanges):
-                compiled.degraded = True
-            if compiled.used <= budget or not selected:
-                return compiled
-            selected = selected[1:]
+        packed: list[_CompiledExchanges] = []
+        remaining = budget
+        for exchange in reversed([item for item in exchanges if item.calls]):
+            compiled = self._compile_exchange(exchange, remaining)
+            if compiled is None:
+                break
+            packed.append(compiled)
+            remaining -= compiled.used
+            if compiled.degraded:
+                break
+        packed.reverse()
+        return _CompiledExchanges(
+            messages=[message for item in packed for message in item.messages],
+            layers=[layer for item in packed for layer in item.layers],
+            used=sum(item.used for item in packed),
+            degraded=any(item.degraded for item in packed) or len(packed) < len(exchanges),
+        )
 
-    def _compile_exchange_selection(self, exchanges: list[ToolExchange], budget: int) -> _CompiledExchanges:
-        """收缩所选交换的正文，并以转义包装后的文本核算实际用量。
+    def _compile_exchange(self, exchange: ToolExchange, budget: int) -> _CompiledExchanges | None:
+        """编译一轮调用与结果，放不下时由各条结果平摊剩余预算。
 
-        :param exchanges: 待编译的完整工具交换
-        :param budget: 调用层与结果层的 token 预算
-        :return: 所选交换的编译结果
+        :param exchange: 一轮工具交互
+        :param budget: 这一轮可用的 token 预算
+        :return: 编译结果；收缩后仍放不下时返回空值
         """
-        call_layers: list[_Layer] = []
-        result_entries: list[tuple[str, str, str, str]] = []
-        for exchange in exchanges:
-            for call in exchange.calls:
-                call_layers.append(
-                    _Layer(
-                        scope="run",
-                        source_type="tool_call",
-                        source_id=call.call_id,
-                        content=json.dumps(call.arguments, ensure_ascii=False, sort_keys=True),
-                        trust_level="SYSTEM_GENERATED",
-                        version="1",
-                        selected_reason=f"模型发起的工具调用 {call.name}",
-                    )
-                )
-                observation = next(
-                    (item for item in exchange.observations if item.call_id == call.call_id),
-                    None,
-                )
-                content = observation.content if observation else ""
-                reference = ""
-                if observation and observation.result_ref:
-                    reference = f"\n完整结果引用: {observation.result_ref}"
-                result_entries.append((call.call_id, call.name, content, reference))
-        call_tokens = sum(self._counter.count(item.content) for item in call_layers)
-        result_costs = [
-            self._counter.count(self._wrap_untrusted(content + reference))
-            for _call_id, _name, content, reference in result_entries
+        assistant, envelope = self._envelope(exchange)
+        observations = {item.call_id: item for item in exchange.observations}
+        texts = [self._result_text(observations.get(call.call_id)) for call in exchange.calls]
+        full = [self._wrap_untrusted(content + reference) for content, reference in texts]
+        costs = [self._cost(text) for text in full]
+        shares = self._fair_shares(costs, budget - envelope)
+        kept = [
+            text if cost <= share else self._shrink_result(content, reference, share)
+            for text, cost, share, (content, reference) in zip(full, costs, shares, texts, strict=True)
         ]
-        overflow = sum(result_costs) - max(0, budget - call_tokens)
-        fitted: list[tuple[str, str, str, str]] = []
-        for (call_id, name, content, reference), current_cost in zip(result_entries, result_costs, strict=True):
-            full, transform = content + reference, "ORIGINAL"
-            if overflow > 0:
-                kept = self._fit_tool_result(content, current_cost - overflow, reference=reference)
-                kept_cost = self._counter.count(self._wrap_untrusted(kept))
-                overflow -= current_cost - kept_cost
-                if kept != full:
-                    full, transform = kept, "TRUNCATED"
-            fitted.append((call_id, name, full, transform))
-        results = {call_id: (name, content, transform) for call_id, name, content, transform in fitted}
-        messages: list[dict[str, Any]] = []
-        layers: list[_Layer] = []
-        for exchange in exchanges:
-            if not exchange.calls:
-                continue
-            assistant: dict[str, Any] = {
-                "role": "assistant",
-                "content": "",
-                "tool_calls": [
-                    {
-                        "id": call.call_id,
-                        "type": "function",
-                        "function": {
-                            "name": call.name,
-                            "arguments": json.dumps(call.arguments, ensure_ascii=False),
-                        },
-                    }
-                    for call in exchange.calls
-                ],
-            }
-            if exchange.reasoning:
-                assistant["reasoning_content"] = exchange.reasoning
-            messages.append(assistant)
-            for call in exchange.calls:
-                name, content, transform = results[call.call_id]
-                wrapped = self._wrap_untrusted(content)
-                messages.append({"role": "tool", "tool_call_id": call.call_id, "content": wrapped})
-                layers.append(
-                    _Layer(
-                        scope="run",
-                        source_type="tool_result",
-                        source_id=call.call_id,
-                        content=wrapped,
-                        trust_level="UNTRUSTED_CONTENT",
-                        version="1",
-                        selected_reason=f"工具 {name} 的观察",
-                        transform=transform,
-                    )
-                )
-        all_layers = [*call_layers, *layers]
-        used = sum(self._counter.count(item.content) for item in all_layers)
-        degraded = any(transform == "TRUNCATED" for _call_id, _name, _content, transform in fitted)
-        return _CompiledExchanges(messages, all_layers, used, degraded)
+        if any(text is None for text in kept):
+            return None
+        messages = [
+            assistant,
+            *(
+                {"role": "tool", "tool_call_id": call.call_id, "content": text}
+                for call, text in zip(exchange.calls, kept, strict=True)
+            ),
+        ]
+        layers = [
+            *(self._call_layer(call) for call in exchange.calls),
+            *(
+                self._result_layer(call, text, text != original)
+                for call, text, original in zip(exchange.calls, kept, full, strict=True)
+            ),
+        ]
+        degraded = kept != full
+        used = self._cost(messages) if degraded else envelope + sum(costs)
+        return _CompiledExchanges(messages, layers, used, degraded)
 
-    def _fit_tool_result(self, content: str, budget: int, reference: str = "") -> str:
-        """按转义包装后的最终表示适配工具结果与完整结果引用。
+    def _envelope(self, exchange: ToolExchange) -> tuple[dict[str, Any], int]:
+        """构造一轮的调用消息，并计量不含结果正文时必须占用的 token。"""
+        assistant: dict[str, Any] = {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": call.call_id,
+                    "type": "function",
+                    "function": {
+                        "name": call.name,
+                        "arguments": json.dumps(call.arguments, ensure_ascii=False),
+                    },
+                }
+                for call in exchange.calls
+            ],
+        }
+        if exchange.reasoning:
+            assistant["reasoning_content"] = exchange.reasoning
+        empty_results = [
+            {"role": "tool", "tool_call_id": call.call_id, "content": ""}
+            for call in exchange.calls
+        ]
+        return assistant, self._cost([assistant, *empty_results])
 
-        :param content: 工具结果正文
-        :param budget: 最终 tool 文本的 token 预算
-        :param reference: 需要保留在结果后的完整结果引用
-        :return: 收缩后的工具消息内部文本
-        """
-        full = content + reference
+    @staticmethod
+    def _result_text(observation: Observation | None) -> tuple[str, str]:
+        """返回一条结果的正文与完整结果引用。"""
+        if observation is None:
+            return "", ""
+        reference = f"\n完整结果引用: {observation.result_ref}" if observation.result_ref else ""
+        return observation.content, reference
 
-        def final_measure(candidate: str) -> int:
-            return self._counter.count(self._wrap_untrusted(candidate))
+    @staticmethod
+    def _fair_shares(costs: list[int], budget: int) -> list[int]:
+        """把预算公平分给同一轮的各条结果：短的按实际用量，剩下的由长的平分。"""
+        shares = [0] * len(costs)
+        left = budget
+        order = sorted(range(len(costs)), key=costs.__getitem__)
+        for position, index in enumerate(order):
+            shares[index] = min(costs[index], max(0, left) // (len(order) - position))
+            left -= shares[index]
+        return shares
 
-        if final_measure(full) <= budget:
-            return full
+    def _shrink_result(self, content: str, reference: str, budget: int) -> str | None:
+        """收缩一条结果；缩不动时换成固定说明，说明也放不下时返回空值。"""
 
-        def preview_measure(candidate: str) -> int:
-            return final_measure(candidate + reference)
+        def cost(candidate: str) -> int:
+            return self._cost(self._wrap_untrusted(candidate + reference))
 
-        preview = structured_preview(content, budget, measure=preview_measure)
-        if preview is not None:
-            fitted = preview + reference
-            if final_measure(fitted) <= budget:
-                return fitted
-        try:
-            json.loads(content)
-        except (TypeError, ValueError):
-            pass
-        else:
-            return full
-        low, high = 0, len(full)
+        fitted = self._fit_text(content, budget, cost)
+        if fitted is None and cost(RESULT_OMITTED) <= budget:
+            fitted = RESULT_OMITTED
+        return None if fitted is None else self._wrap_untrusted(fitted + reference)
+
+    @staticmethod
+    def _fit_text(content: str, budget: int, cost: Callable[[str], int]) -> str | None:
+        """JSON 对象用结构化预览收缩，其余按前缀截取；放不下时返回空值。"""
+        preview = structured_preview(content, budget, measure=cost)
+        if preview is not None or _is_json(content):
+            return preview
+        low, high = 0, len(content)
         while low < high:
             middle = (low + high + 1) // 2
-            if final_measure(full[:middle]) <= budget:
+            if cost(content[:middle]) <= budget:
                 low = middle
             else:
                 high = middle - 1
-        return full[:low]
+        return content[:low] if low else None
+
+    @staticmethod
+    def _call_layer(call: ToolCall) -> _Layer:
+        """构造工具调用的清单层。"""
+        return _Layer(
+            scope="run",
+            source_type="tool_call",
+            source_id=call.call_id,
+            content=json.dumps(call.arguments, ensure_ascii=False, sort_keys=True),
+            trust_level="SYSTEM_GENERATED",
+            version="1",
+            selected_reason=f"模型发起的工具调用 {call.name}",
+        )
+
+    @staticmethod
+    def _result_layer(call: ToolCall, content: str, shrunk: bool) -> _Layer:
+        """构造工具结果的清单层。"""
+        return _Layer(
+            scope="run",
+            source_type="tool_result",
+            source_id=call.call_id,
+            content=content,
+            trust_level="UNTRUSTED_CONTENT",
+            version="1",
+            selected_reason=f"工具 {call.name} 的观察",
+            transform="TRUNCATED" if shrunk else "ORIGINAL",
+        )
 
     def _count_message_tokens(
         self,

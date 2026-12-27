@@ -27,7 +27,6 @@ KNOWN_COMPLEX = {
     "agents/knowledge_retrieval/citations.py::_citation_rule",
     "harness/action/plane.py::execute",
     "harness/action/preview.py::_content_lists_preview",
-    "harness/context/builder.py::_compile_exchange_selection",
     "harness/view/middleware.py::target_label",
 }
 

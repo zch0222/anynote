@@ -18,6 +18,10 @@ class CharacterCounter:
     def count(self, content: str) -> int:
         return len(content)
 
+    def truncate(self, content: str, budget: int) -> str:
+        """按字符预算保留文本前缀。"""
+        return content[: max(0, budget)]
+
 
 def _check_test_answer(run: RunContext, reply: ModelReply, repair_exhausted: bool = False) -> Verdict:
     """核对测试最小契约的正文与空回复。"""
