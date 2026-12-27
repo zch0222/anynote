@@ -65,7 +65,7 @@ class _FakeOcrEngine:
 
 
 def _extract(monkeypatch, data: bytes, responses=None, **kwargs):
-    """在本进程执行子进程目标，以固定 OCR 结果测试完整页面编排。"""
+    """在本进程执行子进程目标，以固定 OCR 结果测试完整页面编排，不给测试进程设内存上限。"""
     _FakeOcrEngine.responses = list(responses or [])
     _FakeOcrEngine.calls = []
     monkeypatch.setattr("indexing.parsers.ocr.RapidOCREngine", _FakeOcrEngine)
@@ -73,8 +73,22 @@ def _extract(monkeypatch, data: bytes, responses=None, **kwargs):
         "indexing.parsers.pdf.multiprocessing.get_context",
         lambda _mode: _ImmediateContext(),
     )
+    monkeypatch.setattr("indexing.parsers.pdf._set_memory_limit", lambda _max_memory_mb: None)
     result = extract_pdf_sections_sync(data, ocr_enabled=True, **kwargs)
     return result, _FakeOcrEngine.calls
+
+
+def test_in_process_extraction_keeps_test_process_memory_limit(monkeypatch):
+    """在本进程执行解析目标后，测试进程自身的内存上限不变。
+
+    @author 称霸幼儿园
+    """
+    resource = pytest.importorskip("resource")
+    before = resource.getrlimit(resource.RLIMIT_AS)
+
+    _extract(monkeypatch, make_pdf_sample([{}]))
+
+    assert resource.getrlimit(resource.RLIMIT_AS) == before
 
 
 def test_scan_page_uses_full_page_ocr_and_keeps_page_metadata(monkeypatch):
@@ -334,7 +348,7 @@ def test_real_rapidocr_reads_image_only_pdf_offline():
     parsed = extract_pdf_sections_sync(
         data,
         timeout_s=60.0,
-        max_memory_mb=2048,
+        max_memory_mb=IndexerRuntimeSettings().ocr_max_memory_mb,
         ocr_enabled=True,
     )
 
