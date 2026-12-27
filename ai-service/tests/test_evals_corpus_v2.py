@@ -13,7 +13,7 @@ import httpx
 import pytest
 from pypdf import PdfReader
 
-from core.config import IndexerRuntimeSettings, Settings
+from core.config import HarnessRuntimeSettings, IndexerRuntimeSettings, Settings
 from evals.metrics import CaseResult, summarize
 from evals.pdf_fixtures import build_corpus_pdf, build_placeholder_png
 from evals.run_retrieval import resolve_case, returned_keys
@@ -197,6 +197,7 @@ def test_retrieval_v2_and_agent_v1_datasets_cover_all_scenarios_and_valid_keys()
             assert visual["ref"] in keys
         if case.get("expected_resume_range"):
             assert case["expected_resume_range"]["ref"] in keys
+        assert set(case.get("runtime_overrides") or {}) <= {*HarnessRuntimeSettings.model_fields, "read_max_chars"}
         if case["scenario"] == "synonym":
             assert case["semantic_required"] is True
         else:

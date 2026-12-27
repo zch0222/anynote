@@ -451,19 +451,19 @@ def test_plan_iterations_expands_repeat_and_skips_semantic():
 
 def test_parse_runtime_overrides_and_validation():
     """运行参数覆盖按 JSON 解析取值，并经模型校验拒绝格式错误、未知字段与越界值。"""
-    assert parse_runtime_overrides(["visual_read_enabled=true", "model_turns=4"]) == {
+    assert parse_runtime_overrides(["visual_read_enabled=true", "tool_timeout_s=4"]) == {
         "visual_read_enabled": True,
-        "model_turns": 4,
+        "tool_timeout_s": 4,
     }
     runtime = harness_runtime({"visual_read_enabled": True})
     assert runtime.visual_read_enabled is True
-    assert runtime.model_turns == 8
+    assert runtime.wall_clock_s == 90
     with pytest.raises(ValueError):
         parse_runtime_overrides(["visual_read_enabled"])
     with pytest.raises(ValidationError):
-        harness_runtime({"model_turns": "abc"})
+        harness_runtime({"wall_clock_s": "abc"})
     with pytest.raises(ValidationError):
-        harness_runtime({"model_turns": 0})
+        harness_runtime({"wall_clock_s": 0})
 
 
 def test_harness_runtime_rejects_unknown_keys_and_accepts_alias():
@@ -472,10 +472,12 @@ def test_harness_runtime_rejects_unknown_keys_and_accepts_alias():
         harness_runtime({"visual_read_enabld": True})
     with pytest.raises(ValueError, match="未知的运行参数"):
         harness_runtime({"visual_enabled": True})
+    with pytest.raises(ValueError, match="未知的运行参数：model_turns, tool_calls"):
+        harness_runtime({"model_turns": 8, "tool_calls": 16})
     aliased = harness_runtime({"visual-read-enabled": True})
     assert aliased.visual_read_enabled is True
-    mixed = harness_runtime({"visual-read-enabled": True, "model_turns": 4})
-    assert mixed.visual_read_enabled is True and mixed.model_turns == 4
+    mixed = harness_runtime({"visual-read-enabled": True, "wall_clock_s": 4})
+    assert mixed.visual_read_enabled is True and mixed.wall_clock_s == 4
 
 
 def test_override_retrieval_validates_keys_and_bounds():
@@ -848,6 +850,22 @@ async def test_run_offline_case_validates_read_max_chars_via_override(monkeypatc
     assert captured["snapshot"].retrieval.read_max_chars == 2000
     assert captured["snapshot"] is not snapshot
     assert snapshot.retrieval.read_max_chars == 5000
+
+
+async def test_offline_case_collects_more_events_than_queue_capacity():
+    """单次运行的事件数超过队列容量时仍能执行完并评分。
+
+    @author 称霸幼儿园
+    """
+    env = OfflineCorpusEnv.from_corpus(load_corpus(EVALS / "corpus_v2.json"))
+    case = {"id": "many-events", "scenario": "non_knowledge", "persona": "alice", "input": "你好"}
+    reasoning = [ModelChunk(reasoning_delta="思" * 64) for _ in range(300)]
+    model = ScriptedModel([ScriptStep([*reasoning, ModelChunk(text_delta=GREETING)])])
+
+    record, score = await asyncio.wait_for(run_offline_case(env, case, model), timeout=10)
+
+    assert record.answer == GREETING
+    assert score.error_category is None
 
 
 async def test_offline_my_tasks_uses_java_statuses_and_submission_filter():

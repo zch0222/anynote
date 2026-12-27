@@ -7,7 +7,6 @@ import json
 
 import pytest
 
-from core.config import HarnessRuntimeSettings
 from harness.context.builder import ContextBuilder, TiktokenCounter
 from harness.models import (
     ActionStatus,
@@ -115,11 +114,11 @@ async def test_reasoning_is_counted_only_when_passed_back(reasoning_format, pass
 
 
 async def test_system_prompt_does_not_contain_remaining_budget_or_hints():
-    """系统提示不包含剩余轮数、剩余次数或逐轮提示。
+    """系统提示不包含轮次、工具次数或逐轮提示。
 
     @author 称霸幼儿园
     """
-    run = make_run(runtime=HarnessRuntimeSettings(model_turns=5, tool_calls=10))
+    run = make_run()
     run.model_turns = 4
     run.tool_calls = 9
     builder = ContextBuilder(CharacterCounter())

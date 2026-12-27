@@ -1475,6 +1475,15 @@ def run_audit_entry(record: AgentRunRecord, score: CaseScore, run_id: str) -> di
     }
 
 
+async def _collect_events(bus: EventBus) -> list[RunEvent]:
+    """在运行期间持续读取事件，直到事件流关闭。
+
+    :param bus: 当前运行的事件队列
+    :return: 按发生顺序排列的全部事件
+    """
+    return [event async for event in bus.events()]
+
+
 async def execute_case(
     model: ChatModel,
     registry: ToolRegistry,
@@ -1528,9 +1537,12 @@ async def execute_case(
     harness_kwargs = {} if context_builder is None else {"context_builder": context_builder}
     harness = Harness(model, registry=registry, middlewares=[RetrievalSessionMiddleware(store)], **harness_kwargs)
     started = time.monotonic()
-    await harness.run(context, bus)
-    await bus.close()
-    events = [event async for event in bus.events()]
+    collector = asyncio.create_task(_collect_events(bus))
+    try:
+        await harness.run(context, bus)
+    finally:
+        await bus.close()
+        events = await collector
     elapsed_ms = round((time.monotonic() - started) * 1000, 2)
     record = extract_run_record(case, events, run_context=context, duration_ms=elapsed_ms)
     score = score_case(case, record, key_to_ref=key_to_ref, iteration=iteration, attempt=attempt)

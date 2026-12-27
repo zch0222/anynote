@@ -14,39 +14,41 @@ from tests.conftest import make_run
 
 
 def test_wall_clock_has_priority_over_other_wrap_up_reasons():
-    """时长到线时优先返回时长原因，即使其他上限也已达到。
+    """时长到线时优先返回时长原因，即使同时已连续停滞。
 
     @author 称霸幼儿园
     """
-    run = make_run(runtime=HarnessRuntimeSettings(wall_clock_s=1, model_turns=1, tool_calls=1))
+    run = make_run(runtime=HarnessRuntimeSettings(wall_clock_s=1))
     run.monotonic_started = time.monotonic() - 2
-    run.model_turns = 1
-    run.tool_calls = 1
     run.stalled_rounds = 3
 
     assert wrap_up_reason(run) == "BUDGET_WALL_CLOCK"
 
 
-@pytest.mark.parametrize(
-    ("field", "value", "expected"),
-    [
-        ("model_turns", 7, "BUDGET_MODEL_TURNS"),
-        ("tool_calls", 16, "BUDGET_TOOL_CALLS"),
-        ("stalled_rounds", 3, "NO_PROGRESS"),
-    ],
-)
-def test_wrap_up_reason_uses_existing_error_categories(field, value, expected):
-    """轮数、次数与连续停滞到线时返回各自既有错误类别。
+@pytest.mark.parametrize(("stalled_rounds", "expected"), [(2, None), (3, "NO_PROGRESS")])
+def test_wrap_up_reason_stops_after_three_stalled_rounds(stalled_rounds, expected):
+    """连续三轮没有新证据才收束，两轮时继续。
 
-    :param field: 要调整的运行状态字段
-    :param value: 达到上限的状态值
+    :param stalled_rounds: 连续无新证据轮数
     :param expected: 预期收束原因
     @author 称霸幼儿园
     """
     run = make_run()
-    setattr(run, field, value)
+    run.stalled_rounds = stalled_rounds
 
     assert wrap_up_reason(run) == expected
+
+
+def test_wrap_up_reason_ignores_turn_and_call_counts():
+    """轮次与工具调用计数只用于统计，再大也不触发收束。
+
+    @author 称霸幼儿园
+    """
+    run = make_run()
+    run.model_turns = 100
+    run.tool_calls = 1000
+
+    assert wrap_up_reason(run) is None
 
 
 def test_action_progress_counts_only_rounds_without_new_evidence():

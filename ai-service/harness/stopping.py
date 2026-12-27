@@ -17,10 +17,6 @@ def wrap_up_reason(run: RunContext) -> str | None:
     """
     if run.elapsed_s >= run.runtime.wall_clock_s:
         return "BUDGET_WALL_CLOCK"
-    if run.model_turns >= run.runtime.model_turns - 1:
-        return "BUDGET_MODEL_TURNS"
-    if run.tool_calls >= run.runtime.tool_calls:
-        return "BUDGET_TOOL_CALLS"
     if run.stalled_rounds >= 3:
         return "NO_PROGRESS"
     return None

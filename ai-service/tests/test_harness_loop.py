@@ -203,8 +203,8 @@ async def test_missing_model_binding_fails_before_model_call():
     assert model.calls == []
 
 
-async def test_model_turn_budget_exhaustion_fails_with_error():
-    """模型轮数耗尽时以失败终态结束，不继续调用模型。"""
+async def test_wall_clock_exhaustion_fails_with_error():
+    """时长到线后最后一轮没有正文时以失败终态结束，不继续调用模型。"""
     registry = ToolRegistry()
 
     async def handler(_args, _action):
@@ -214,10 +214,10 @@ async def test_model_turn_budget_exhaustion_fails_with_error():
     model = ScriptedModel(
         [ScriptStep([ModelChunk(tool_calls=[ToolCall(call_id="c1", name="search", arguments={"query": "q"})])])]
     )
-    runtime = HarnessRuntimeSettings(model_turns=1)
+    runtime = HarnessRuntimeSettings(wall_clock_s=1e-9)
     events = visible(await collect_events(make_harness(model, registry), make_run(["search"], runtime)))
     error = next(event for event in events if event.type == "error")
-    assert error.data["category"] == "BUDGET_MODEL_TURNS"
+    assert error.data["category"] == "BUDGET_WALL_CLOCK"
     assert error.data["message"] == "本次运行已达到处理上限"
     assert events[-1].data["outcome"] == "FAILED"
     assert len(model.calls) == 1
@@ -525,14 +525,19 @@ async def test_tool_result_count_uses_diagnostics():
 
 
 
-def _evidence_registry():
-    """构造每次调用都登记新证据的测试工具。"""
+def _evidence_registry(on_call=None):
+    """构造每次调用都登记新证据的测试工具。
+
+    :param on_call: 每次执行工具时先调用的回调
+    """
     registry = ToolRegistry()
     counter = 0
 
     async def handler(_args, _action):
         nonlocal counter
         counter += 1
+        if on_call is not None:
+            on_call()
         return ToolOutput(
             content=f"结果{counter}",
             evidence=[EvidenceItem(
@@ -564,7 +569,7 @@ async def test_similar_calls_with_new_evidence_complete_all_six_rounds():
         *[_query_step(index) for index in range(1, 7)],
         ScriptStep([ModelChunk(text_delta="六轮证据已读完", finish=True)]),
     ])
-    run = make_run(["search"], HarnessRuntimeSettings(model_turns=8))
+    run = make_run(["search"])
 
     events = await collect_events(make_harness(model, _evidence_registry()), run)
 
@@ -574,8 +579,31 @@ async def test_similar_calls_with_new_evidence_complete_all_six_rounds():
     assert not any(event.type == "error" for event in events)
 
 
-async def test_model_turn_limit_uses_one_final_answer_turn_with_terminal_tools():
-    """第三轮达到模型轮数上限时只保留终态工具并记录收束原因。
+async def test_twenty_rounds_with_new_evidence_are_not_cut_off():
+    """连续二十轮都有新证据时不收束，业务工具全程可用且全部执行。
+
+    @author 称霸幼儿园
+    """
+    model = ScriptedModel([
+        *[_query_step(index) for index in range(1, 21)],
+        ScriptStep([ModelChunk(text_delta="二十轮证据已读完", finish=True)]),
+    ])
+    run = make_run(["search"])
+
+    events = await collect_events(make_harness(model, _evidence_registry()), run)
+
+    assert run.outcome == RunOutcome.ANSWERED
+    assert run.answer == "二十轮证据已读完"
+    assert run.tool_calls == 20
+    assert len(run.workspace.evidence) == 20
+    assert all("search" in [item["function"]["name"] for item in call["tools"]] for call in model.calls)
+    model_traces = [event for event in events if event.type == "trace.model"]
+    assert len(model_traces) == 21
+    assert all(event.data["attributes"]["wrapUp"] is None for event in model_traces)
+
+
+async def test_wall_clock_limit_uses_one_final_answer_turn_with_terminal_tools():
+    """第二轮工具执行后时长到线，第三轮只保留终态工具并记录收束原因。
 
     @author 称霸幼儿园
     """
@@ -584,14 +612,19 @@ async def test_model_turn_limit_uses_one_final_answer_turn_with_terminal_tools()
         _query_step(2),
         ScriptStep([ModelChunk(text_delta="根据已有证据作答", finish=True)]),
     ])
-    run = make_run(["search"], HarnessRuntimeSettings(model_turns=3))
+    run = make_run(["search"])
 
-    events = await collect_events(make_harness(model, _evidence_registry()), run)
+    def expire_after_second_search():
+        if len(run.workspace.evidence) == 1:
+            run.monotonic_started -= run.runtime.wall_clock_s
+
+    events = await collect_events(make_harness(model, _evidence_registry(expire_after_second_search)), run)
 
     assert run.outcome == RunOutcome.ANSWERED
+    assert len(model.calls) == 3
     _assert_final_tools(model.calls[-1], run)
     model_traces = [event for event in events if event.type == "trace.model"]
-    assert model_traces[-1].data["attributes"]["wrapUp"] == "BUDGET_MODEL_TURNS"
+    assert [event.data["attributes"]["wrapUp"] for event in model_traces] == [None, None, "BUDGET_WALL_CLOCK"]
 
 
 async def test_final_turn_tool_call_is_not_executed_and_uses_wrap_up_reason():
@@ -600,7 +633,7 @@ async def test_final_turn_tool_call_is_not_executed_and_uses_wrap_up_reason():
     @author 称霸幼儿园
     """
     model = ScriptedModel([_query_step(1)])
-    run = make_run(["search"], HarnessRuntimeSettings(model_turns=1))
+    run = make_run(["search"], HarnessRuntimeSettings(wall_clock_s=1e-9))
 
     events = await collect_events(make_harness(model, _evidence_registry()), run)
 
@@ -608,11 +641,11 @@ async def test_final_turn_tool_call_is_not_executed_and_uses_wrap_up_reason():
     _assert_final_tools(model.calls[0], run)
     assert run.tool_calls == 0
     assert run.outcome == RunOutcome.FAILED
-    assert error.data["category"] == "BUDGET_MODEL_TURNS"
+    assert error.data["category"] == "BUDGET_WALL_CLOCK"
 
 
-async def test_parallel_calls_over_tool_limit_return_failure_and_continue():
-    """五次并发只允许执行四次，第五次写回失败后在最后一轮作答。
+async def test_twenty_parallel_calls_are_all_executed():
+    """同一轮二十次并发调用全部执行，下一轮仍可使用业务工具。
 
     @author 称霸幼儿园
     """
@@ -622,24 +655,23 @@ async def test_parallel_calls_over_tool_limit_return_failure_and_continue():
         return ToolOutput("ok")
 
     registry.register(ToolSpec("search", "搜索", "搜索", SearchArgs, handler))
-    calls = [ToolCall(call_id=f"c{index}", name="search", arguments={"query": str(index)}) for index in range(5)]
+    calls = [ToolCall(call_id=f"c{index}", name="search", arguments={"query": str(index)}) for index in range(20)]
     model = ScriptedModel([
         ScriptStep([ModelChunk(tool_calls=calls)]),
-        ScriptStep([ModelChunk(text_delta="已处理剩余次数", finish=True)]),
+        ScriptStep([ModelChunk(text_delta="已处理全部结果", finish=True)]),
     ])
-    run = make_run(["search"], HarnessRuntimeSettings(tool_calls=4))
+    run = make_run(["search"])
 
     events = await collect_events(make_harness(model, registry), run)
 
     assert run.outcome == RunOutcome.ANSWERED
-    assert run.tool_calls == 4
+    assert run.tool_calls == 20
     assert len(model.calls) == 2
-    _assert_final_tools(model.calls[-1], run)
+    assert model.calls[-1]["tools"][0]["function"]["name"] == "search"
     action_trace = next(event for event in events if event.type == "trace.action")
     actions = action_trace.data["attributes"]["actions"]
-    assert len(actions) == 5
-    assert actions[-1]["status"] == "FAILED"
-    assert actions[-1]["diagnostics"]["reason"] == "TOOL_CALLS_EXHAUSTED"
+    assert [item["status"] for item in actions] == ["SUCCESS"] * 20
+    assert events[-1].data["toolCalls"] == 20
 
 
 async def test_three_rounds_without_new_evidence_then_wrap_up():

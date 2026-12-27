@@ -16,8 +16,8 @@ class FakeNacos:
 
     def __init__(self, **_kwargs):
         self.configs = {
-            "anynote-ai-harness.yml": "harness:\n  model-turns: 4\n",
-            "anynote-ai-harness-dev.yml": "harness:\n  tool-calls: 7\n",
+            "anynote-ai-harness.yml": "harness:\n  model-turns: 4\n  wall-clock-s: 60\n",
+            "anynote-ai-harness-dev.yml": "harness:\n  tool-calls: 7\n  tool-timeout-s: 7\n",
         }
 
     def get_config(self, data_id, _group):
@@ -40,7 +40,7 @@ class FakeNacos:
 
 
 async def test_register_heartbeat_hot_update_and_deregister(monkeypatch):
-    """注册带版本，配置热合并，关闭时移除监听并注销。"""
+    """注册带版本，配置热合并并忽略已停用的键，关闭时移除监听并注销。"""
     monkeypatch.setattr("clients.nacos.nacos.NacosClient", FakeNacos)
     FakeNacos.instances = []
     FakeNacos.watchers = {}
@@ -54,13 +54,15 @@ async def test_register_heartbeat_hot_update_and_deregister(monkeypatch):
     manager = NacosManager(settings, store)
     await manager.start()
     await asyncio.sleep(0.02)
-    assert store.get().harness.model_turns == 4
-    assert store.get().harness.tool_calls == 7
+    assert store.get().harness.wall_clock_s == 60
+    assert store.get().harness.tool_timeout_s == 7
+    assert not hasattr(store.get().harness, "model_turns")
+    assert not hasattr(store.get().harness, "tool_calls")
     assert FakeNacos.instances[0][3]["metadata"] == {"version": "1.0.0"}
     assert FakeNacos.heartbeats
     callback = next(key[1] for key in FakeNacos.watchers if key[0] == "anynote-ai-harness-dev.yml")
-    callback({"content": "harness:\n  tool-calls: 9\n"})
-    assert store.get().harness.tool_calls == 9
+    callback({"content": "harness:\n  tool-timeout-s: 9\n"})
+    assert store.get().harness.tool_timeout_s == 9
     await manager.close()
     assert not FakeNacos.instances
     assert not FakeNacos.watchers

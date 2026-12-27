@@ -415,7 +415,7 @@ async def test_harness_multiple_long_reads_stay_in_full():
     model = ScriptedModel(steps)
 
     run, searcher, calls, events = await _execute(
-        model, [], knowledge, runtime=HarnessRuntimeSettings(model_turns=10),
+        model, [], knowledge,
     )
 
     trace_tokens = [
@@ -458,7 +458,6 @@ async def test_harness_early_reads_stay_visible_to_the_last_turn():
         ScriptedModel(steps),
         [],
         knowledge,
-        runtime=HarnessRuntimeSettings(model_turns=12),
         token_counter=TiktokenCounter(),
     )
 
@@ -818,7 +817,7 @@ async def test_wrap_up_ignores_tool_calls_when_same_reply_has_answer_text():
         model,
         [_evidence()],
         knowledge,
-        runtime=HarnessRuntimeSettings(model_turns=1),
+        runtime=HarnessRuntimeSettings(wall_clock_s=1e-9),
     )
 
     assert knowledge.count("stats") == 0
@@ -941,13 +940,13 @@ async def test_wrap_up_with_only_tool_calls_fails_and_leaves_unfinished_empty():
     )
 
     run, _searcher, _calls, events = await _execute(
-        model, [], runtime=HarnessRuntimeSettings(model_turns=1)
+        model, [], runtime=HarnessRuntimeSettings(wall_clock_s=1e-9)
     )
     error = next(event for event in events if event.type == "error")
     finished = next(event for event in events if event.type == "run.finished")
 
     assert run.outcome == RunOutcome.FAILED
-    assert error.data["category"] == "BUDGET_MODEL_TURNS"
+    assert error.data["category"] == "BUDGET_WALL_CLOCK"
     assert finished.data["unfinished"] == []
 
 

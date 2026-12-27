@@ -14,9 +14,6 @@ from harness.events import EventBus
 from harness.lifecycle import RunLifecycle, RunStopped
 from harness.middleware import HarnessMiddleware, Hook, MiddlewareChain
 from harness.models import (
-    ActionErrorCategory,
-    ActionResult,
-    ActionStatus,
     RunContext,
     RunState,
     TokenUsage,
@@ -161,27 +158,14 @@ class Harness:
         return ModelReply(text=reply_text, not_found=bool(finish_calls), usage=usage)
 
     async def _act(self, context: RunContext, calls: list[ToolCall]):
-        """执行剩余额度内的工具，并把超出额度的调用写为失败观察。
+        """并发执行本轮全部工具并写回观察。
 
         :param context: 当前运行
         :param calls: 本轮工具调用
         :return: 与调用顺序一致的观察结果
         """
-        remaining = max(0, context.runtime.tool_calls - context.tool_calls)
-        executed, skipped = calls[:remaining], calls[remaining:]
-        results = list(await asyncio.gather(*(self._action.execute(context, call) for call in executed)))
-        results.extend(
-            ActionResult(
-                call_id=call.call_id,
-                tool_name=call.name,
-                status=ActionStatus.FAILED,
-                content="TOOL_CALLS_EXHAUSTED",
-                error_category=ActionErrorCategory.INTERNAL,
-                diagnostics={"reason": "TOOL_CALLS_EXHAUSTED"},
-            )
-            for call in skipped
-        )
-        context.tool_calls += len(executed)
+        results = await asyncio.gather(*(self._action.execute(context, call) for call in calls))
+        context.tool_calls += len(calls)
         observations = [self._action.observe(context, result) for result in results]
         reasoning = context.process_view.reasoning_text(context.model_turns)
         context.tool_exchanges.append(
