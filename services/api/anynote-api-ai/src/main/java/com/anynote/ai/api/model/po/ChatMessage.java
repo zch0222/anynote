@@ -62,6 +62,11 @@ public class ChatMessage extends BaseEntity {
     private String outcome;
 
     /**
+     * Agent 运行失败类别，未失败时为空。
+     */
+    private String errorCategory;
+
+    /**
      * JSON 格式的过程视图（思考、工具行、过程说明与依赖清单）。
      */
     private String process;

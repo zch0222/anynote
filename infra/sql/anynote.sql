@@ -81,6 +81,7 @@ CREATE TABLE `a_chat_message` (
   `process` json DEFAULT NULL COMMENT '过程视图（思考、工具行、过程说明，读取时按当前权限复核）',
   `visual_dispatches` json DEFAULT NULL COMMENT '向 LLM 发送图片的元数据清单，不含图片字节',
   `outcome` varchar(32) DEFAULT NULL COMMENT 'Agent 运行结果类型',
+  `error_category` varchar(64) DEFAULT NULL COMMENT 'Agent 运行失败类别',
   `role` tinyint(1) NOT NULL COMMENT '角色: 0.用户 1.bot',
   `type` tinyint(1) NOT NULL COMMENT '0.文档rag',
   `doc_id` bigint unsigned DEFAULT NULL COMMENT '文档id',

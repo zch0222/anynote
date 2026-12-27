@@ -49,6 +49,9 @@ public class ChatMessageVO {
 
     private String outcome;
 
+    @Schema(description = "运行失败类别；未失败时为空")
+    private String errorCategory;
+
     private int role;
 
     private int type;
@@ -125,6 +128,7 @@ public class ChatMessageVO {
                 .answerNotices(answerNotices)
                 .visualDispatches(visualDispatches)
                 .outcome(message.getOutcome())
+                .errorCategory(message.getErrorCategory())
                 .role(message.getRole())
                 .type(message.getType())
                 .docId(message.getDocId())

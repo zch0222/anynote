@@ -15,6 +15,7 @@
         <result property="process" column="process" />
         <result property="visualDispatches" column="visual_dispatches" />
         <result property="outcome" column="outcome" />
+        <result property="errorCategory" column="error_category" />
         <result property="role" column="role" />
         <result property="type" column="type" />
         <result property="docId" column="doc_id" />
@@ -28,7 +29,7 @@
 
     <sql id="BaseColumnList">
         id, conversation_id, order_index, content, run_id, citations, answer_notices, process, visual_dispatches, outcome,
-        role, type, doc_id, is_delete, create_by, create_time, update_by, update_time, remark
+        error_category, role, type, doc_id, is_delete, create_by, create_time, update_by, update_time, remark
     </sql>
 
     <select id="selectConversationMessages" resultMap="ChatMessageResultMap">

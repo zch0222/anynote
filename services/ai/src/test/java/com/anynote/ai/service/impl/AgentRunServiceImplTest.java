@@ -189,7 +189,8 @@ class AgentRunServiceImplTest {
 
         verify(messageMapper).updateById(org.mockito.ArgumentMatchers.argThat((ChatMessage message) ->
                 "服务暂时不可用，请稍后重试".equals(message.getContent())
-                        && "FAILED".equals(message.getOutcome())));
+                        && "FAILED".equals(message.getOutcome())
+                        && "SERVICE_UNAVAILABLE".equals(message.getErrorCategory())));
         verify(runMapper).updateById(org.mockito.ArgumentMatchers.argThat((AgentRunPO run) ->
                 "FAILED".equals(run.getState()) && "FAILED".equals(run.getOutcome())));
     }
@@ -214,6 +215,24 @@ class AgentRunServiceImplTest {
 
         AgentErrorEventVO error = (AgentErrorEventVO) captured.data("error").get(0);
         assertThat(error.getMessage()).isEqualTo(expectedMessage);
+        verify(messageMapper).updateById(org.mockito.ArgumentMatchers.argThat((ChatMessage message) ->
+                category.equals(message.getErrorCategory())));
+    }
+
+    /**
+     * 用户取消不记为失败类别。
+     */
+    @Test
+    void leavesErrorCategoryEmptyWhenRunIsCancelled() {
+        stubEvents(
+                "error", "{\"category\":\"CANCELLED\",\"retryable\":false,\"message\":\"运行已取消\"}",
+                "run.finished", "{\"state\":\"CANCELLED\",\"outcome\":\"CANCELLED\",\"evidence\":[],"
+                        + "\"answerNotices\":[],\"unfinished\":[],\"usage\":{}}");
+
+        service.createRun(AgentRunRequestDTO.builder().input("问题").build(), context());
+
+        verify(messageMapper).updateById(org.mockito.ArgumentMatchers.argThat((ChatMessage message) ->
+                "CANCELLED".equals(message.getOutcome()) && message.getErrorCategory() == null));
     }
 
     /**

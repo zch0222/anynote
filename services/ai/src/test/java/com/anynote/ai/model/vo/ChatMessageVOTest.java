@@ -77,4 +77,17 @@ class ChatMessageVOTest {
 
         assertThat(ChatMessageVO.from(message, new Gson()).getProcess()).isNull();
     }
+
+    /**
+     * 失败类别原样下发，没有记录时为空。
+     */
+    @Test
+    void exposesErrorCategory() {
+        ChatMessage message = ChatMessage.builder().id(3L).content("").outcome("FAILED").build();
+        assertThat(ChatMessageVO.from(message, new Gson()).getErrorCategory()).isNull();
+
+        message.setErrorCategory("BUDGET_CONTEXT_TOKENS");
+
+        assertThat(ChatMessageVO.from(message, new Gson()).getErrorCategory()).isEqualTo("BUDGET_CONTEXT_TOKENS");
+    }
 }

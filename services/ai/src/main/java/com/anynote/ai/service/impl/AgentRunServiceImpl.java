@@ -491,6 +491,7 @@ public class AgentRunServiceImpl implements AgentRunService {
                 if (CANCELLED.equals(error.getCategory())) {
                     return;
                 }
+                state.errorCategory = error.getCategory();
                 error.setMessage(userErrorMessage(error.getCategory()));
             }
             case AgentRunFinishedEventVO finished -> {
@@ -575,6 +576,7 @@ public class AgentRunServiceImpl implements AgentRunService {
         if (state.answer.isEmpty()) {
             state.answer.append(SERVICE_UNAVAILABLE_MESSAGE);
         }
+        state.errorCategory = category;
         state.process.setDurationMs(setup.run().getDurationMs());
         withDbPermitVoid(() -> {
             runMapper.updateById(setup.run());
@@ -597,6 +599,7 @@ public class AgentRunServiceImpl implements AgentRunService {
         answerMessage.setCitations(gson.toJson(state.citations));
         answerMessage.setAnswerNotices(gson.toJson(state.answerNotices));
         answerMessage.setOutcome(outcome);
+        answerMessage.setErrorCategory(state.errorCategory);
         answerMessage.setVisualDispatches(gson.toJson(state.visualDispatches));
         AgentRunProcessView view = state.process;
         view.complete(state.reasoningMaxChars);
@@ -850,6 +853,8 @@ public class AgentRunServiceImpl implements AgentRunService {
         private List<String> answerNotices = List.of();
 
         private List<AgentVisualDispatchVO> visualDispatches = List.of();
+
+        private String errorCategory;
 
         private long lastSequence;
 
