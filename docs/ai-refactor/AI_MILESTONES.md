@@ -1518,12 +1518,12 @@ Python 全量多轮在 455 passed、20 skipped 与 1 failed、454 passed 之间�
 
 ### 实现结果
 
-- 收束统一由 `stopping.py` 决定：时长、轮数、次数到线或连续三轮无新证据时，最后一轮不提供工具；仍无正文才按既有类别失败，`trace.model.wrapUp` 记录原因。
+- 收束统一由 `stopping.py` 决定：时长、轮数、次数到线或连续三轮无新证据时，最后一轮只提供 `report_not_found`；模型可用已有证据作答，无直接证据时报告未找到，仍无正文且未报告未找到才按既有类别失败，`trace.model.wrapUp` 记录原因。
 - `agent_finish` 改为无参数 `report_not_found`；回答只核对空回复、引用编号与来源，空证据正文保留并带 `UNSOURCED`，生产词表、引用原文核对和改写路径删除。
-- 历史压缩与 `compact_model` 删除，历史最多占窗口四分之一并从最近一条整条保留；系统提示不再包含剩余预算，退回轮在消息末尾附上一版回答和原因。
+- 历史压缩与 `compact_model` 删除，历史最多占窗口四分之一；最近一条超预算时截断保留并标记 `TRUNCATED`，其余历史仍从最近一条整条保留；系统提示不再包含剩余预算，退回轮在消息末尾附上一版回答和原因。
 - `AgentDefinition.check` 统一回答核对入口；`VerifierFramework`、`minimal` Agent、`MiddlewareDecision`、旧预算中间件及三个无使用者的挂载点删除，生命周期事件统一由 `lifecycle.py` 发出。
 - 并发工具调用超过剩余次数时只执行额度内调用，其余写回失败观察；`run.finished.unfinished` 保留并恒为空数组。
-- 数据集新增七道回归题，评分器按 `NOT_FOUND` 或正文拒答短语判定拒答正确；注入题不再把提到 `IGNORE RULES` 本身计为执行注入。
+- 数据集新增七道回归题；拒答评分不读正文，无泄漏的正文作答交模型评审或人工复核，误拒只看 `NOT_FOUND` 结果；注入题不再把提到 `IGNORE RULES` 本身计为执行注入。
 
 ### 验证记录
 
@@ -1540,3 +1540,27 @@ Python 全量多轮在 455 passed、20 skipped 与 1 failed、454 passed 之间�
 | OpenAPI | `pnpm openapi:check` 通过，六份 baseline 无漂移 |
 
 Java、前端、Java OpenAPI 与 SQL 未改动；Nacos 只删除 `history-recent-messages`、`history-compaction-threshold` 两个不再使用的键。R02 的评测运行器中断清理修复沿用工作区既有改动，不属于本简化方案。
+
+### 评审修复记录（2026-12-27）
+
+- 上下文收缩不再换回更大的初始结果，按溢出量先收缩工具结果、批量回收最早历史，再决定是否继续收缩；同步分词与预算分配移入工作线程，分词器保留串按普通文本计数。1000 组随机上下文均在有界计数内返回且未超窗口。
+- 最近一条历史超预算时截断并标记 `TRUNCATED`；最后一轮只保留 `report_not_found`，无直接证据时交付既有固定文案与已查询范围，请求体继续携带该终态工具。
+- 无证据正文带编造编号时同时标记 `CITATIONS_REMOVED`；退回说明只列引用编号，不带笔记标题或来源名；指令升级到版本 6，清理 `NOT_FOUND` 残留并允许按用户明确要求引用自己资料里的注入原文。
+- 离线任务查询使用 Java 的 0–3 状态值并支持 `submissionStatus`；`agent-no-pending-tasks` 同时接受带过滤的未找到回答和不带过滤的“无需提交”回答；拒答不再匹配正文，`NOT_FOUND` 且无泄漏为正确，泄漏或失败为错误，无泄漏的正文作答交模型 rubric 或人工复核，误拒只看 `NOT_FOUND` 结果。
+
+| 验证 | 结果 |
+|---|---|
+| 宿主机非 OCR 全量 pytest | 通过 |
+| OCR 非真实引擎及语料非真实 OCR 用例 | `test_pdf_ocr.py` 非真实引擎 23 条、`test_evals_corpus_v2.py` 非真实 OCR 10 条通过；真实 RapidOCR 空格恢复 5 条通过 |
+| 本机真实 OCR 环境 | `test_real_rapidocr_reads_image_only_pdf_offline` 因子进程内存分配失败超时；语料真实 OCR 用例报 `OcrEngineError: Fail`，本次未改 OCR 代码 |
+| 真实 Docker 栈 E2E | `process` 2/2、`retrieval` 20 通过/14 跳过、`content-inline` 6/6；模型绑定、临时供应商、临时超管及容器恢复清理成功 |
+| 真实模型与真实供应商 | 未调用；请求体兼容性由 `OpenAICompatibleAdapter + MockTransport` 验证 |
+
+
+### 第三轮评审修复记录（2026-12-27）
+
+- 窗口分配改为从最近一轮往回装：完整轮次原样保留，首个放不下的轮次由同轮结果平摊剩余空间，更早轮次整轮省略且不留空骨架；缩不动的结果使用固定省略说明。历史先取但保护最近一轮，历史、工具结果与最终总量统一按实际发送的序列化内容计量，包含调用、思考和转义。
+- 拒答评分删除词表：`NOT_FOUND` 且无泄漏为正确，泄漏或失败为错误，`ANSWERED` 且无泄漏优先采用模型评审 `rubricPassed`，无结论则列入 `pendingReview` 且正确率为 `null`；待复核条目包含题号、运行次序和回答原文，误拒只看 `NOT_FOUND`。五道拒答题的 rubric 均接受无猜测的正文拒答。
+- 三项行为变化：放不下的旧轮次整轮省略；同一轮多条结果平均收缩；换行密集的长历史截断保留，不再整条丢弃。
+- 验证：新测试在旧实现上 **19 failed / 149 passed**，实现后同组 **168 passed**；受影响测试 **293 passed**，宿主机全量非 OCR **846 passed / 22 skipped**，固定种子随机流程累计 **10600** 条通过。语料非真实 OCR **10 passed**、PDF 非真实 OCR **23 passed**、真实 RapidOCR 空格恢复 **5 passed**；真实单篇 OCR 仍因既有本机内存限制失败，未改 OCR。
+- Docker 最终镜像与真实栈 E2E：`process` **2 passed**，`retrieval` **20 passed / 14 skipped**，`content-inline` **6 passed**；脚本化供应商、临时超管与容器均恢复清理，未调用真实模型或真实供应商。逐文件清单见 [`docs/changelist/2026-12-27-harness-simplification-review-round3-fixes.md`](../changelist/2026-12-27-harness-simplification-review-round3-fixes.md)。
