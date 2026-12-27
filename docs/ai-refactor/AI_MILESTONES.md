@@ -1575,7 +1575,7 @@ Java、前端、Java OpenAPI 与 SQL 未改动；Nacos 只删除 `history-recent
 
 - 上限加在模型供应商 `a_model_provider.context_max_tokens`，默认 500000，范围 32000–1000000，已有供应商取默认值；Nacos 的 `context-tokens` 删除。
 - 没有单独的历史限额，历史全部带上。超过总上限时停止本次运行，提示「当前会话内容过长，请新建会话后继续」，不丢弃任何内容。
-- 单条工具结果的 10000 字符限制不变；单个大目录（`depth=3`、约 50 节以上）整门课一起省略的问题不在本次范围。
+- 单条工具结果的 10000 字符限制不变；单个大目录整门课一起省略的问题随后单独修复，见[后续修复](#后续修复2026-12-27)。
 
 ### 实现结果
 
@@ -1597,3 +1597,19 @@ Java、前端、Java OpenAPI 与 SQL 未改动；Nacos 只删除 `history-recent
 | 真实栈 E2E | `process` 2 passed；`content-inline` 6 passed；`retrieval` 首次 20 passed、14 skipped，最终镜像上 19 passed、1 failed：Ctrl+点击引用打开新标签页不稳定，改动前的 `apps/web` 重复 20 次同样失败 4 次 |
 | 上限真实栈验收 | 管理台改为 32000 后，约 4.3 万 token 的会话在下一次运行停止且不调用模型，页面显示确认文案；新建会话正常；改回 500000 后同一会话恢复，历史完整 |
 | 真实模型 | 未执行：本机没有供应商配置，首字延迟、缓存命中和回答质量待验证 |
+
+### 后续修复（2026-12-27）
+
+契约：[`2026-12-27-chat-message-error-category.md`](../../.claude/openspec/changes/2026-12-27-chat-message-error-category.md)。逐文件清单：[`docs/changelist/2026-12-27-context-limit-follow-ups.md`](../changelist/2026-12-27-context-limit-follow-ups.md)。
+
+- **超限提示刷新后保留**：`a_chat_message` 新增 `error_category`，超限的消息在当场和刷新后都显示「当前会话内容过长，请新建会话后继续」，不再显示通用提示和「重试」按钮；其他失败不变。
+- **单个大目录可见**：结果超过 10000 字符时，首个放不下的条目逐级保留下级列表的前缀，并在各级记录省略条数。8 章 × 7 节的课程原先一条都看不到，现在可见 40 条以上。
+- **删除无用代码**：裁剪删除后不再需要的二次预览、计量函数参数和工作区完整结果存取；`large_result_chars` 调到 10000 以上仍会生效，所以保留。复杂度例外清单减到 3 个函数。
+- **Ctrl+点击引用用例**：Playwright 记录显示新标签页已经打开并加载完成，只是没有上报新页面事件。用例改为等待目标页面的导航响应，重复 20 次由 16 次通过变为 20 次通过；产品代码未改。
+
+| 项目 | 结果 |
+|---|---|
+| Python 宿主机单测 | 863 passed / 22 skipped；真实 RapidOCR 7 条失败，其中 5 条单独运行通过，另外 2 条改动前同样失败 |
+| Java `ai` 模块 / `apps/web` 单测 | 151 passed / 2314 passed |
+| 真实栈 E2E | `process` 2 passed；`retrieval` 20 passed、14 skipped；`content-inline` 6 passed |
+| 超限真实栈验收 | 8 项全部通过，含刷新后提示、无重试按钮；桌面与移动端截图已核对 |
