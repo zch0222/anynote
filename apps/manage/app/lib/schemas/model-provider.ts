@@ -153,8 +153,8 @@ export const LOGICAL_MODEL_CARDS = [
   },
   {
     logicalName: 'fast',
-    title: '历史压缩模型（fast）',
-    description: '压缩较早会话历史使用的轻量模型；未配置时历史不压缩，只保留最近几轮。',
+    title: '评测评分模型（fast）',
+    description: '离线评测可选的回答评分使用的模型；不影响知识库对话。',
     chat: true,
     vision: false,
   },

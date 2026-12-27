@@ -7,6 +7,7 @@ import {
   emptyProviderForm,
   findLogicalReferencers,
   isValidProviderBaseUrl,
+  LOGICAL_MODEL_CARDS,
   parseContextMaxTokens,
   parseEmbeddingDimensions,
   parseProcessReasoningMaxChars,
@@ -124,6 +125,14 @@ describe('解析纯函数', () => {
   it('上下文上限新增时预填 500000，编辑时回填已保存的值', () => {
     expect(emptyProviderForm().contextMaxTokens).toBe('500000')
     expect(toProviderForm(provider({ contextMaxTokens: 128000 })).contextMaxTokens).toBe('128000')
+  })
+})
+
+describe('LOGICAL_MODEL_CARDS', () => {
+  it('fast 卡片说明只用于离线评测', () => {
+    const card = LOGICAL_MODEL_CARDS.find((item) => item.logicalName === 'fast')
+    expect(card?.title).toBe('评测评分模型（fast）')
+    expect(card?.description).toBe('离线评测可选的回答评分使用的模型；不影响知识库对话。')
   })
 })
 
