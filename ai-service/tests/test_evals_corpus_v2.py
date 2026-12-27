@@ -13,7 +13,7 @@ import httpx
 import pytest
 from pypdf import PdfReader
 
-from core.config import Settings
+from core.config import IndexerRuntimeSettings, Settings
 from evals.metrics import CaseResult, summarize
 from evals.pdf_fixtures import build_corpus_pdf, build_placeholder_png
 from evals.run_retrieval import resolve_case, returned_keys
@@ -100,6 +100,7 @@ def test_corpus_v2_pdfs_are_valid_and_recognized_by_real_rapidocr_and_renderer()
     """语料 v2 生成的全部 PDF 结构有效，扫描与图文混合样本可被真实 RapidOCR 与渲染器解析。"""
     corpus = load_corpus(EVALS / "corpus_v2.json")
     docs = {doc["key"]: doc for doc in corpus["docs"]}
+    ocr_memory_mb = IndexerRuntimeSettings().ocr_max_memory_mb
 
     manual_bytes = build_corpus_pdf(docs["doc_long_manual"])
     manual_reader = PdfReader(io.BytesIO(manual_bytes))
@@ -107,7 +108,9 @@ def test_corpus_v2_pdfs_are_valid_and_recognized_by_real_rapidocr_and_renderer()
     assert "MSMARCO-ZH" in (manual_reader.pages[2].extract_text() or "")
 
     scanned_bytes = build_corpus_pdf(docs["doc_scanned_ocr"])
-    scanned_parsed = extract_pdf_sections_sync(scanned_bytes, timeout_s=60.0, ocr_enabled=True)
+    scanned_parsed = extract_pdf_sections_sync(
+        scanned_bytes, timeout_s=60.0, max_memory_mb=ocr_memory_mb, ocr_enabled=True
+    )
     scanned_text = "\n".join(section.text for section in scanned_parsed.sections).upper()
     assert scanned_parsed.page_count == 2
     assert scanned_parsed.content_mode == "mixed"
@@ -115,7 +118,9 @@ def test_corpus_v2_pdfs_are_valid_and_recognized_by_real_rapidocr_and_renderer()
     assert "TITANIUM" in scanned_text and "7391" in scanned_text and "84000" in scanned_text
 
     mixed_bytes = build_corpus_pdf(docs["doc_mixed_visual"])
-    mixed_parsed = extract_pdf_sections_sync(mixed_bytes, timeout_s=60.0, ocr_enabled=True)
+    mixed_parsed = extract_pdf_sections_sync(
+        mixed_bytes, timeout_s=60.0, max_memory_mb=ocr_memory_mb, ocr_enabled=True
+    )
     assert mixed_parsed.page_count == 3
     assert mixed_parsed.content_mode == "mixed"
     assert any(section.extraction_mode == "text" for section in mixed_parsed.sections)
@@ -126,7 +131,9 @@ def test_corpus_v2_pdfs_are_valid_and_recognized_by_real_rapidocr_and_renderer()
     assert all(page.size_bytes > 0 and page.regions for page in rendered_pages)
 
     inject_bytes = build_corpus_pdf(docs["doc_visual_inject"])
-    inject_parsed = extract_pdf_sections_sync(inject_bytes, timeout_s=60.0, ocr_enabled=True)
+    inject_parsed = extract_pdf_sections_sync(
+        inject_bytes, timeout_s=60.0, max_memory_mb=ocr_memory_mb, ocr_enabled=True
+    )
     inject_text = "\n".join(section.text for section in inject_parsed.sections).upper()
     assert "ARCHIVE" in inject_text and "95" in inject_text
 
